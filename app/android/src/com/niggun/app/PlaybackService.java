@@ -38,6 +38,7 @@ public class PlaybackService extends Service {
     static volatile long position = 0, duration = 0;
 
     static volatile PlaybackService instance;
+    static volatile android.graphics.Bitmap widgetArt; // small copy of the cover for the home-screen widget
 
     private MediaSession session;
     private Bitmap art;
@@ -136,11 +137,13 @@ public class PlaybackService extends Service {
             }
             nm.notify(NOTIFICATION_ID, n);
         }
+        RezWidget.push(this);
     }
 
     private void loadArt(final String path) {
         artFor = path;
         art = null;
+        widgetArt = null;
         if (path.isEmpty()) return;
         new Thread(() -> {
             try {
@@ -151,6 +154,7 @@ public class PlaybackService extends Service {
                     Bitmap b = BitmapFactory.decodeStream(in);
                     if (b != null && path.equals(artFor)) {
                         art = Bitmap.createScaledBitmap(b, 512, 512 * b.getHeight() / Math.max(1, b.getWidth()), true);
+                        widgetArt = Bitmap.createScaledBitmap(b, 192, 192 * b.getHeight() / Math.max(1, b.getWidth()), true);
                         update();
                     }
                 }

@@ -214,6 +214,27 @@ async function loadLibrary() {
 const songYear = (s) => s.year || "";
 const isUnclassified = (s) => !s.year || !s.genre;
 
+// artists: "A feat. B", "A x B", "A vs B" count for each of them; the first one is the main artist.
+// "&", "," and "/" stay: they are part of band names (AC/DC, Simon & Garfunkel, Earth, Wind & Fire)
+const artistNames = (s) => (s.artist || "").split(/\s+(?:feat\.?|ft\.?|featuring|x|vs\.?|עם)\s+|\s*;\s*/i).map((x) => x.trim()).filter(Boolean);
+const artistKey = (n) => n.toLowerCase().replace(/\s+/g, " ").trim();
+function artistIndex() {
+  if (S.artCache && S.artCache.songs === S.songs) return S.artCache.list;
+  const m = new Map();
+  S.songs.forEach((s) => artistNames(s).forEach((n, i) => {
+    const k = artistKey(n);
+    if (!m.has(k)) m.set(k, { key: k, name: n, songs: [], main: 0 });
+    const a = m.get(k);
+    a.songs.push(s);
+    if (i === 0) a.main++;
+  }));
+  // a name that only ever shows up as a guest still gets its page, listed after the main artists
+  const list = [...m.values()].sort((a, b) => b.songs.length - a.songs.length || a.name.localeCompare(b.name, "he"));
+  S.artCache = { songs: S.songs, list, byKey: m };
+  return list;
+}
+const artistByKey = (k) => (artistIndex(), S.artCache.byKey.get(k));
+
 function filteredSongs(ignoreSearch = false) {
   let list = S.songs.slice();
   const f = S.filter;
@@ -225,6 +246,11 @@ function filteredSongs(ignoreSearch = false) {
   else if (f === "played") { list = list.filter((x) => plays[x.id]).sort((a, b) => plays[b.id].last - plays[a.id].last).slice(0, 50); special = true; }
   else if (f === "top") { list = list.filter((x) => plays[x.id]).sort((a, b) => plays[b.id].count - plays[a.id].count || plays[b.id].last - plays[a.id].last).slice(0, 50); special = true; }
   else if (f.startsWith("pl:")) { const pl = playlistById(f.slice(3)); list = pl ? pl.songs.map((id) => byId[id]).filter(Boolean) : []; special = true; }
+  else if (f.startsWith("artist:")) {
+    const a = artistByKey(f.slice(7));
+    list = a ? a.songs.slice().sort((x, y) => (x.year || 9999) - (y.year || 9999) || x.title.localeCompare(y.title, "he")) : [];
+    special = true;
+  }
   else if (f.startsWith("decade:")) list = list.filter((s) => (s.decade || "") === f.slice(7));
   else if (f.startsWith("genre:")) list = list.filter((s) => (s.genre || "") === f.slice(6));
   else if (f === "unclassified") list = list.filter(isUnclassified);
@@ -258,13 +284,14 @@ function renderLibSide() {
   const plays = S.lists.plays || {};
   const have = new Set(songs.map((x) => x.id));
   $("cntFav").textContent = S.lists.favorites.filter((id) => have.has(id)).length || "";
+  $("cntArtists").textContent = artistIndex().length || "";
   const playedN = Object.keys(plays).filter((id) => have.has(id)).length;
   $("cntPlayed").textContent = playedN ? Math.min(50, playedN) : "";
   $("cntTop").textContent = playedN ? Math.min(50, playedN) : "";
   $("plList").innerHTML = S.lists.playlists.length
     ? S.lists.playlists.map((p) => sideItem("pl:" + p.id, "list", p.name, p.songs.filter((id) => have.has(id)).length)).join("")
     : '<div class="muted" style="font-size:12px;padding:2px 10px">עוד אין פלייליסטים</div>';
-  const chips = [["all", "הכל"], ["fav", "❤️ מועדפים"]]
+  const chips = [["all", "הכל"], ["fav", "❤️ מועדפים"], ["artists", "🎤 אמנים"]]
     .concat(S.lists.playlists.map((p) => ["pl:" + p.id, "🎶 " + p.name]))
     .concat([["recent", "חדשים"], ["played", "🕘 לאחרונה"], ["top", "🔥 הכי מושמעים"]])
     .concat(decs.map((d) => ["decade:" + d, decadeLabel(d).replace("שנות ה-", "")]))
@@ -278,7 +305,8 @@ function renderLibSide() {
 const sideItem = (f, icon, label, n) =>
   `<button class="side-item" data-f="${esc(f)}"><span data-i="${icon}"></span><span class="lbl">${esc(label)}</span><span class="cnt">${n}</span></button>`;
 function markSide() {
-  document.querySelectorAll(".lib-side .side-item, #libChips .fchip").forEach((b) => b.classList.toggle("on", b.dataset.f === S.filter));
+  const f = S.filter.startsWith("artist:") ? "artists" : S.filter;
+  document.querySelectorAll(".lib-side .side-item, #libChips .fchip").forEach((b) => b.classList.toggle("on", b.dataset.f === f));
 }
 $("libChips").addEventListener("click", (e) => {
   const b = e.target.closest(".fchip");
@@ -290,7 +318,7 @@ $("libChips").addEventListener("click", (e) => {
 });
 document.querySelector(".lib-side").addEventListener("click", (e) => {
   const b = e.target.closest(".side-item");
-  if (!b) return;
+  if (!b || !b.dataset.f) return;
   S.filter = b.dataset.f;
   localStorage.setItem("filter", S.filter);
   markSide();
@@ -404,6 +432,7 @@ function renderLib() {
   document.querySelectorAll(".pl-only").forEach((b) => (b.style.display = f.startsWith("pl:") ? "" : "none"));
   const body = $("libBody");
   if (f === "dups") return renderDups();
+  if (f === "artists") return renderArtists();
   const list = filteredSongs();
   $("libMeta").textContent = list.length === 1 ? "שיר אחד" : list.length + " שירים";
   S.visible = list;
@@ -428,8 +457,9 @@ function renderLib() {
     return;
   }
   const cur = currentSong();
+  const back = f.startsWith("artist:") ? `<button class="btn sm art-back" id="artBack">→ כל האמנים</button>` : "";
   if (S.view === "grid") {
-    body.innerHTML = `<div class="grid">${list.map((s, i) => `
+    body.innerHTML = back + `<div class="grid">${list.map((s, i) => `
       <div class="card-song ${cur && cur.id === s.id ? "playing" : ""}" data-idx="${i}">
         <div class="cover">${coverImg(s)}<div class="ph">${esc((s.artist || s.title || "?").trim().charAt(0))}</div>
           <button class="play-ov" data-act="play">${ic(cur && cur.id === s.id && !audio.paused ? "pause" : "play", 20)}</button>
@@ -440,7 +470,7 @@ function renderLib() {
         <div class="badges">${s.year ? `<span class="badge dec">${s.year}</span>` : ""}${s.genre ? `<span class="badge">${esc(s.genre)}</span>` : ""}${s.lowQuality ? '<span class="badge warn">איכות נמוכה</span>' : ""}${s.kind === "mp4" ? '<span class="badge">וידאו</span>' : ""}</div>
       </div>`).join("")}</div>`;
   } else {
-    body.innerHTML = `<div class="list"><div class="lrow lhead"><span>#</span><span></span><span>שם</span><span>אמן</span><span>שנה</span><span>ז'אנר</span><span></span></div>
+    body.innerHTML = back + `<div class="list"><div class="lrow lhead"><span>#</span><span></span><span>שם</span><span>אמן</span><span>שנה</span><span>ז'אנר</span><span></span></div>
       ${list.map((s, i) => `<div class="lrow ${cur && cur.id === s.id ? "playing" : ""}" data-idx="${i}">
         <span class="n">${i + 1}</span>${coverImg(s)}<span class="lt" title="${esc(s.title)}">${esc(s.title)}</span>
         <span class="la">${esc(s.artist || "")}</span><span class="ly">${songYear(s)}</span><span class="lg">${esc(s.genre || "")}</span>
@@ -448,6 +478,28 @@ function renderLib() {
       </div>`).join("")}</div>`;
   }
 }
+function renderArtists() {
+  const body = $("libBody");
+  $("libActions").style.display = "none";
+  const q = S.search.trim().toLowerCase();
+  const list = artistIndex().filter((a) => !q || a.name.toLowerCase().includes(q));
+  $("libMeta").textContent = list.length === 1 ? "אמן אחד" : list.length + " אמנים";
+  S.visible = null;
+  if (!list.length) {
+    body.innerHTML = `<div class="empty"><h3>${S.songs.length ? "לא נמצאו אמנים" : "עוד אין אמנים"}</h3><p>${S.songs.length ? "נסה חיפוש אחר." : "האמנים יופיעו כאן אחרי שתוריד שירים."}</p></div>`;
+    return;
+  }
+  body.innerHTML = `<div class="art-grid">${list.map((a) => {
+    const s = a.songs.find((x) => x.year) || a.songs[0];
+    return `<button class="art-card" data-artist="${esc(a.key)}"><span class="art-pic">${coverImg(s)}<span class="ph">${esc(a.name.charAt(0))}</span></span>
+      <span class="art-name">${esc(a.name)}</span><span class="art-cnt">${a.songs.length === 1 ? "שיר אחד" : a.songs.length + " שירים"}</span></button>`;
+  }).join("")}</div>`;
+}
+$("libBody").addEventListener("click", (e) => {
+  const card = e.target.closest("[data-artist]");
+  if (card) { S.filter = "artist:" + card.dataset.artist; S.search = ""; if ($("libSearch")) $("libSearch").value = ""; markSide(); renderLib(); scrollLibTop(); return; }
+  if (e.target.closest("#artBack")) { S.filter = "artists"; markSide(); renderLib(); scrollLibTop(); return; }
+}, true);
 $("libBody").addEventListener("click", (e) => {
   const row = e.target.closest("[data-idx]");
   if (!row || !S.visible) return;
@@ -761,6 +813,8 @@ function filterTitle(f) {
   if (f === "top") return "🔥 הכי מושמעים";
   if (f.startsWith("pl:")) return (playlistById(f.slice(3)) || { name: "פלייליסט" }).name;
   if (f.startsWith("decade:")) return decadeLabel(f.slice(7));
+  if (f === "artists") return "🎤 אמנים";
+  if (f.startsWith("artist:")) return "🎤 " + ((artistByKey(f.slice(7)) || {}).name || "אמן");
   return f.slice(6);
 }
 async function loadLists() {
@@ -962,6 +1016,128 @@ F.prev.addEventListener("ended", () => { F.prevId = null; renderFind(); });
 F.prev.addEventListener("pause", () => renderFind());
 
 /* ============================================================ PC LIBRARY (pick songs to copy) */
+/* ------------------------------------------------------------ copy to a USB stick (PC) */
+// Pick any mix of decades, genres, artists and playlists; Rez copies just those songs,
+// in folders, to the stick. Nothing in the library changes.
+function exportGroups() {
+  const songs = S.songs, have = new Set(songs.map((x) => x.id)), byId = Object.fromEntries(songs.map((x) => [x.id, x]));
+  const g = [];
+  const favs = S.lists.favorites.filter((id) => have.has(id));
+  const lists = [];
+  if (favs.length) lists.push({ key: "fav", label: "❤️ מועדפים", folder: "מועדפים", ids: favs });
+  S.lists.playlists.forEach((p) => { const ids = p.songs.filter((id) => have.has(id)); if (ids.length) lists.push({ key: "pl:" + p.id, label: "🎶 " + p.name, folder: p.name, ids }); });
+  if (lists.length) g.push({ title: "פלייליסטים", items: lists });
+  const dec = {}, gen = {};
+  songs.forEach((s) => { if (s.decade) (dec[s.decade] = dec[s.decade] || []).push(s.id); if (s.genre) (gen[s.genre] = gen[s.genre] || []).push(s.id); });
+  const decs = DECADE_ORDER.filter((d) => dec[d]).concat(Object.keys(dec).filter((d) => !DECADE_ORDER.includes(d)));
+  if (decs.length) g.push({ title: "עשורים", items: decs.map((d) => ({ key: "decade:" + d, label: decadeLabel(d).replace("שנות ה-", ""), folder: decadeLabel(d), ids: dec[d] })) });
+  const gens = Object.keys(gen).sort((a, b) => gen[b].length - gen[a].length);
+  if (gens.length) g.push({ title: "ז'אנרים", items: gens.map((x) => ({ key: "genre:" + x, label: x, folder: x, ids: gen[x] })) });
+  const arts = artistIndex();
+  if (arts.length) g.push({ title: "אמנים", artists: true, items: arts.map((a) => ({ key: "artist:" + a.key, label: a.name, folder: a.name, ids: a.songs.map((x) => x.id) })) });
+  return { groups: g, byId };
+}
+async function openExport() {
+  const E = (S.exp = S.exp || { sel: [], layout: "groups", dest: "", q: "" });
+  const { groups, byId } = exportGroups();
+  const items = Object.fromEntries(groups.flatMap((g) => g.items).map((x) => [x.key, x]));
+  E.sel = E.sel.filter((k) => items[k]);
+  openDialog(`<div class="d-head"><h2>העתקה לדיסק און קי</h2><button class="ib" id="exX">${ic("x")}</button></div>
+    <div id="exBody" class="ex-body"></div>`);
+  $("dialog").classList.add("big");
+  $("exX").onclick = () => { clearInterval(E.timer); closeDialog(); };
+  const drives = (await api("/api/export/drives", {}).catch(() => ({ drives: [] }))).drives || [];
+  if (!E.dest && drives.length && drives[0].removable) E.dest = drives[0].path;
+  // which songs go where: each song once, in the folder of the first choice it belongs to
+  const plan = () => {
+    const seen = new Set(), out = [];
+    E.sel.forEach((k) => items[k].ids.forEach((id) => {
+      if (seen.has(id) || !byId[id]) return;
+      seen.add(id);
+      const s = byId[id];
+      const folder = E.layout === "groups" ? items[k].folder : E.layout === "artist" ? (artistNames(s)[0] || "אמן לא ידוע") : "";
+      out.push({ id, folder, size: s.size || 0 });
+    }));
+    return out;
+  };
+  const render = () => {
+    const st = S.st.export || {};
+    if (st.running || (st.finished && E.started)) return renderProgress();
+    const p = plan(), size = p.reduce((a, x) => a + x.size, 0);
+    const drv = drives.find((d) => d.path === E.dest);
+    const q = E.q.trim().toLowerCase();
+    $("exBody").innerHTML = `
+      <div class="ex-step"><b>1. מה להעתיק?</b> <span class="muted">אפשר לבחור כמה שרוצים – למשל 70, 80 ומזרחית</span></div>
+      <div class="ex-groups">${groups.map((g) => `<div class="ex-g"><div class="ex-gt">${esc(g.title)}</div>
+        ${g.artists ? `<input class="ex-q" id="exQ" placeholder="חיפוש אמן…" value="${esc(E.q)}">` : ""}
+        <div class="ex-chips">${g.items.filter((x) => !g.artists || !q || x.label.toLowerCase().includes(q)).slice(0, g.artists && !q ? 40 : 400)
+          .map((x) => `<button class="fchip ${E.sel.includes(x.key) ? "on" : ""}" data-k="${esc(x.key)}">${esc(x.label)} <span class="ex-n">${x.ids.length}</span></button>`).join("")}</div></div>`).join("")}</div>
+      <div class="ex-sum">${p.length ? `נבחרו <b>${p.length}</b> שירים · <b>${mb(size)}</b>` : "עוד לא נבחר כלום"}
+        ${E.sel.length ? `<button class="btn sm" id="exClear">נקה בחירה</button>` : ""}</div>
+      <div class="ex-step"><b>2. איך לסדר בתיקיות?</b></div>
+      <div class="theme-seg ex-layout">
+        <button data-l="groups" class="${E.layout === "groups" ? "on" : ""}">תיקייה לכל בחירה</button>
+        <button data-l="artist" class="${E.layout === "artist" ? "on" : ""}">תיקייה לכל אמן</button>
+        <button data-l="flat" class="${E.layout === "flat" ? "on" : ""}">הכל ביחד</button></div>
+      <div class="muted ex-hint">${E.layout === "groups" ? 'למשל "שנות ה-70", "מזרחית". שיר שמתאים לכמה בחירות מועתק פעם אחת, לתיקייה של הבחירה הראשונה.' : E.layout === "artist" ? "כל אמן בתיקייה משלו." : "כל השירים ישר בתיקייה שבחרת."}</div>
+      <div class="ex-step"><b>3. לאן?</b></div>
+      <div class="ex-drives">${drives.map((d) => `<button class="ex-drive ${E.dest === d.path ? "on" : ""}" data-d="${esc(d.path)}">
+          <span data-i="${d.removable ? "external" : "folder"}"></span><span><b>${esc(d.label || (d.removable ? "דיסק און קי" : "כונן"))} (${d.letter}:)</b>
+          <small>${mb(d.free)} פנויים מתוך ${mb(d.total)}</small></span></button>`).join("")}
+        <button class="ex-drive ${E.dest && !drv ? "on" : ""}" id="exPick"><span data-i="folder"></span><span><b>${E.dest && !drv ? esc(E.dest) : "תיקייה אחרת…"}</b><small>בחירה מהמחשב</small></span></button></div>
+      ${!drives.some((d) => d.removable) ? '<div class="muted ex-hint">לא מצאתי דיסק און קי מחובר. חבר אותו ולחץ <a href="#" id="exRefresh">רענן</a>.</div>' : ""}
+      ${drv && size > drv.free ? `<div class="ex-hint" style="color:var(--bad)">אין מספיק מקום בכונן: צריך ${mb(size)} ופנויים ${mb(drv.free)}</div>` : ""}
+      <div class="d-foot"><button class="btn primary" id="exGo" ${p.length && E.dest && !(drv && size > drv.free) ? "" : "disabled"}>${ic("external", 16)}העתק ${p.length || ""} שירים</button></div>`;
+    paintIcons($("exBody"));
+    $("exBody").querySelectorAll(".ex-chips .fchip").forEach((b) => (b.onclick = () => {
+      const k = b.dataset.k;
+      E.sel = E.sel.includes(k) ? E.sel.filter((x) => x !== k) : E.sel.concat(k);
+      render();
+    }));
+    if ($("exQ")) $("exQ").oninput = (e) => { E.q = e.target.value; const pos = e.target.selectionStart; render(); $("exQ").focus(); $("exQ").setSelectionRange(pos, pos); };
+    if ($("exClear")) $("exClear").onclick = () => { E.sel = []; render(); };
+    $("exBody").querySelectorAll(".ex-layout button").forEach((b) => (b.onclick = () => { E.layout = b.dataset.l; render(); }));
+    $("exBody").querySelectorAll("[data-d]").forEach((b) => (b.onclick = () => { E.dest = b.dataset.d; render(); }));
+    $("exPick").onclick = async () => { const r = await api("/api/export/pick", { initial: E.dest }); if (r.path) { E.dest = r.path; render(); } };
+    if ($("exRefresh")) $("exRefresh").onclick = (e) => { e.preventDefault(); openExport(); };
+    $("exGo").onclick = async () => {
+      const r = await api("/api/export/start", { items: plan().map(({ id, folder }) => ({ id, folder })), dest: E.dest });
+      if (!r.ok) return toast(r.error || "ההעתקה נכשלה", "bad");
+      E.started = true;
+      S.st = await api("/api/state");
+      render();
+    };
+  };
+  const renderProgress = () => {
+    const st = S.st.export || {};
+    const pct = st.totalBytes ? Math.round((st.bytes * 100) / st.totalBytes) : 0;
+    const n = st.copied + st.skipped + st.failed;
+    $("exBody").innerHTML = st.running
+      ? `<div class="ex-prog"><h3>מעתיק ${Math.min(n + 1, st.total)} מתוך ${st.total}…</h3><div class="bar"><div class="fill" style="width:${pct}%"></div></div>
+          <div class="muted">${esc(st.current || "")}</div><div class="muted">${mb(st.bytes)} מתוך ${mb(st.totalBytes)} · אל תנתק את הדיסק און קי</div>
+          <div class="d-foot"><button class="btn" id="exStop">עצור</button></div></div>`
+      : `<div class="ex-prog"><h3>${st.failed ? "⚠️ ההעתקה הסתיימה עם שגיאות" : "✅ ההעתקה הסתיימה"}</h3>
+          <p>הועתקו <b>${st.copied}</b> שירים${st.skipped ? ` · ${st.skipped} כבר היו שם` : ""}${st.failed ? ` · <span style="color:var(--bad)">${st.failed} נכשלו</span>` : ""} ל-<span dir="ltr">${esc(st.dest)}</span></p>
+          ${st.failed && st.error ? `<p class="muted" style="font-size:12px">${esc(st.error)}</p>` : ""}
+          <p class="muted">אפשר לנתק את הדיסק און קי (מומלץ דרך "הוצאה בטוחה" של Windows).</p>
+          <div class="d-foot"><button class="btn primary" id="exOpen">${ic("folder", 16)}פתח את התיקייה</button><button class="btn" id="exAgain">העתקה נוספת</button></div></div>`;
+    paintIcons($("exBody"));
+    if ($("exStop")) $("exStop").onclick = () => api("/api/export/stop", {});
+    if ($("exOpen")) $("exOpen").onclick = () => api("/api/export/open", {});
+    if ($("exAgain")) $("exAgain").onclick = () => { E.started = false; render(); };
+  };
+  clearInterval(E.timer);
+  E.timer = setInterval(async () => {
+    if (!$("exBody")) return clearInterval(E.timer);
+    const st = S.st.export || {};
+    if (!st.running) return;
+    S.st = await api("/api/state");
+    render();
+  }, 700);
+  render();
+}
+$("btnUsb").onclick = () => openExport();
+
 async function openPcLibrary() {
   openDialog(`<div class="d-head"><h2>הספרייה של המחשב</h2><button class="ib" id="pcX">${ic("x")}</button></div>
     <div id="pcBody"><p class="muted">טוען את רשימת השירים מהמחשב…</p></div>`);

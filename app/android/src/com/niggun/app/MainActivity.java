@@ -64,6 +64,7 @@ public class MainActivity extends Activity {
     private final Handler ui = new Handler(Looper.getMainLooper());
     private String pendingShare;
     private boolean pendingOpenUpdates = false;
+    private String pendingWidgetCmd;
     private boolean appLoaded = false;
     private boolean starting = false;
 
@@ -180,6 +181,11 @@ public class MainActivity extends Activity {
 
     private void handleIntent(Intent intent) {
         if (intent == null) return;
+        if (intent.getStringExtra("widgetCmd") != null) {
+            // a widget button while Rez was closed: run it once the page is ready
+            pendingWidgetCmd = intent.getStringExtra("widgetCmd");
+            deliverShare();
+        }
         if (Intent.ACTION_SEND.equals(intent.getAction())) {
             String text = intent.getStringExtra(Intent.EXTRA_TEXT);
             if (text != null && !text.trim().isEmpty()) {
@@ -201,6 +207,11 @@ public class MainActivity extends Activity {
     }
 
     private void deliverShare() {
+        if (pendingWidgetCmd != null && appLoaded) {
+            final String cmd = pendingWidgetCmd;
+            pendingWidgetCmd = null;
+            ui.postDelayed(() -> media(cmd, 0), 1200); // let the page restore the last song first
+        }
         if (pendingOpenUpdates && appLoaded) {
             pendingOpenUpdates = false;
             web.evaluateJavascript("window.niggunOpenUpdates && window.niggunOpenUpdates()", null);

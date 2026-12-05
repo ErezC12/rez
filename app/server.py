@@ -1559,15 +1559,127 @@ class Suggestions:
 suggestions = Suggestions()
 
 
+# ---------------------------------------------------------------- copy to a USB stick / another folder
+
+export_state = {"running": False, "done": 0, "total": 0, "copied": 0, "skipped": 0, "failed": 0, "bytes": 0, "totalBytes": 0,
+                "current": "", "error": "", "dest": "", "finished": False, "stop": False}
+
+
+def list_drives():
+    """Drives to copy to: USB sticks / memory cards first, then other disks (Windows)."""
+    out = []
+    if not IS_WIN:
+        return out
+    k32 = ctypes.windll.kernel32
+    mask = k32.GetLogicalDrives()
+    system = os.environ.get("SystemDrive", "C:").upper()[:1]
+    for i in range(26):
+        if not mask & (1 << i):
+            continue
+        letter = chr(65 + i)
+        root = letter + ":\\"
+        kind = k32.GetDriveTypeW(ctypes.c_wchar_p(root))
+        if kind not in (2, 3) or letter == system:  # 2 = removable, 3 = fixed disk
+            continue
+        name = ctypes.create_unicode_buffer(261)
+        try:
+            k32.GetVolumeInformationW(ctypes.c_wchar_p(root), name, 261, None, None, None, None, 0)
+            usage = shutil.disk_usage(root)
+        except OSError:
+            continue
+        out.append({"path": root, "letter": letter, "label": name.value or "", "removable": kind == 2,
+                    "free": usage.free, "total": usage.total})
+    out.sort(key=lambda d: (not d["removable"], d["letter"]))
+    return out
+
+
+def _safe_part(name):
+    name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', " ", str(name)).strip().rstrip(". ")
+    return re.sub(r"\s+", " ", name)[:80] or "שירים"
+
+
+def export_start(items, dest):
+    if export_state["running"]:
+        return {"ok": False, "error": "כבר מעתיק – חכה שיסתיים"}
+    if not dest or not os.path.isdir(dest):
+        return {"ok": False, "error": "התיקייה או הכונן לא נמצאו – בדוק שהדיסק און קי מחובר"}
+    jobs, total = [], 0
+    with library.lock:
+        for it in items:
+            s = library.songs.get(it.get("id"))
+            if not s:
+                continue
+            src = library.path(s)
+            if not os.path.isfile(src):
+                continue
+            parts = [_safe_part(p) for p in str(it.get("folder") or "").split("/") if p.strip()]
+            dst = os.path.join(dest, *parts, s["file"])
+            jobs.append((src, dst, s.get("title") or s["file"]))
+            total += os.path.getsize(src)
+    if not jobs:
+        return {"ok": False, "error": "לא נבחרו שירים"}
+    try:
+        free = shutil.disk_usage(dest).free
+    except OSError:
+        free = 0
+    if total > free:
+        return {"ok": False, "error": "אין מספיק מקום: צריך %s ופנויים רק %s" % (fmt_size(total), fmt_size(free))}
+    export_state.update(running=True, done=0, total=len(jobs), copied=0, skipped=0, failed=0, bytes=0, totalBytes=total,
+                        current="", error="", dest=dest, finished=False, stop=False)
+    threading.Thread(target=_export_run, args=(jobs,), daemon=True).start()
+    return {"ok": True}
+
+
+def fmt_size(n):
+    return "%.1fGB" % (n / 1073741824) if n >= 1073741824 else "%dMB" % round(n / 1048576)
+
+
+def _export_run(jobs):
+    try:
+        for src, dst, title in jobs:
+            if export_state["stop"]:
+                break
+            export_state["current"] = title
+            size = os.path.getsize(src)
+            try:
+                if os.path.isfile(dst) and os.path.getsize(dst) == size:
+                    export_state["skipped"] += 1  # already there from an earlier copy
+                else:
+                    os.makedirs(os.path.dirname(dst), exist_ok=True)
+                    with open(src, "rb") as fi, open(dst + ".part", "wb") as fo:
+                        while True:
+                            if export_state["stop"]:
+                                break
+                            chunk = fi.read(1 << 20)
+                            if not chunk:
+                                break
+                            fo.write(chunk)
+                            export_state["bytes"] += len(chunk)
+                    if export_state["stop"]:
+                        os.remove(dst + ".part")
+                        break
+                    os.replace(dst + ".part", dst)
+                    export_state["copied"] += 1
+                    continue
+            except OSError as e:
+                export_state["failed"] += 1
+                export_state["error"] = str(e)
+                log_error("export: %s" % e)
+            export_state["bytes"] += size
+        export_state["done"] = export_state["copied"] + export_state["skipped"] + export_state["failed"]
+    finally:
+        export_state.update(running=False, finished=True, current="")
+
+
 # ---------------------------------------------------------------- folder picker / shell
 
-def pick_folder(initial):
+def pick_folder(initial, title="בחר את התיקייה לשמירת השירים"):
     if not IS_WIN:
         return None
     ps = os.path.join(APP_DIR, "app", "pick_folder.ps1")
     try:
         p = subprocess.run(["powershell.exe", "-NoProfile", "-STA", "-ExecutionPolicy", "Bypass", "-File", ps,
-                            "-Initial", initial or "", "-Title", "בחר את התיקייה לשמירת השירים"],
+                            "-Initial", initial or "", "-Title", title],
                            capture_output=True, timeout=600, creationflags=NOWIN)
         out = p.stdout.decode("utf-8", "replace").strip().splitlines()
         path = out[-1].strip() if out else ""
@@ -1824,6 +1936,17 @@ class Handler(BaseHTTPRequestHandler):
             downloader.clear(b.get("what", "done"))
         elif path == "/api/pick-folder":
             r["path"] = pick_folder(settings["outDir"])
+        elif path == "/api/export/drives":
+            r["drives"] = list_drives()
+        elif path == "/api/export/pick":
+            r["path"] = pick_folder(b.get("initial", ""), "בחר לאן להעתיק את השירים")
+        elif path == "/api/export/start":
+            r.update(export_start(b.get("items") or [], b.get("dest", "")))
+        elif path == "/api/export/stop":
+            export_state["stop"] = True
+        elif path == "/api/export/open":
+            if export_state.get("dest") and os.path.isdir(export_state["dest"]):
+                open_in_explorer(export_state["dest"])
         elif path == "/api/open":
             target = b.get("path") or settings["outDir"]
             if b.get("songId") and b["songId"] in library.songs:
@@ -1894,6 +2017,7 @@ def state_payload():
         "library": {"count": len(library.songs), "version": library.version, "classify": library.classify, "dir": library.dir},
         "suggest": dict(suggestions.state, count=len(suggestions.results)),
         "hasCookies": os.path.exists(COOKIES), "hasNode": bool(NODE), "platform": "windows" if IS_WIN else "android",
+        "export": {k: v for k, v in export_state.items() if k != "stop"},
     }
 
 
@@ -2495,7 +2619,16 @@ def main():
     library.open(settings["outDir"])
     library.queue_classify()
 
-    server = ThreadingHTTPServer(("127.0.0.1", ARGS.port), Handler)
+    # A fixed address on the PC too: the window keeps its own settings (dark mode, view, tab…)
+    # per address, so a new random port every launch made it forget them.
+    server = None
+    if IS_WIN and not ARGS.port and not ARGS.dev:
+        try:
+            server = ThreadingHTTPServer(("127.0.0.1", 8769), Handler)
+        except OSError:
+            server = None
+    if server is None:
+        server = ThreadingHTTPServer(("127.0.0.1", ARGS.port), Handler)
     server.daemon_threads = True
     PORT = server.server_address[1]
     url = "http://127.0.0.1:%d/?t=%s" % (PORT, TOKEN)

@@ -79,7 +79,8 @@ def main():
     run([aapt2, "compile", "--dir", os.path.join(HERE, "res"), "-o", os.path.join(BUILD, "res.zip")])
     unsigned = os.path.join(BUILD, "unsigned.apk")
     run([aapt2, "link", "-o", unsigned, "-I", android_jar, "--manifest", os.path.join(BUILD, "AndroidManifest.xml"),
-         "-R", os.path.join(BUILD, "res.zip"), "--auto-add-overlay"])
+         "-R", os.path.join(BUILD, "res.zip"), "--auto-add-overlay", "--java", os.path.join(BUILD, "gen")])
+    sources += glob.glob(os.path.join(BUILD, "gen", "**", "*.java"), recursive=True)  # R.java (widget layout ids)
 
     # code
     run([os.path.join(jdk, "javac.exe"), "-encoding", "UTF-8", "-source", "8", "-target", "8", "-nowarn",
