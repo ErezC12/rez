@@ -385,6 +385,11 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface public boolean systemDark() { return MainActivity.this.systemDark(); }
 
+        /** The phone's font-size setting, in percent (100 = normal). */
+        @JavascriptInterface public int fontScale() {
+            return Math.round(getResources().getConfiguration().fontScale * 100);
+        }
+
         @JavascriptInterface public void setBars(boolean dark) { ui.post(() -> applyBars(dark)); }
 
         @JavascriptInterface public void retry() {

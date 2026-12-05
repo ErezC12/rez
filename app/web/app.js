@@ -910,9 +910,9 @@ function renderFind(err) {
   if (err) { box.innerHTML = `<div class="find-hint" style="color:var(--bad)">${esc(err)}</div>`; return; }
   if (!F.results.length) { box.innerHTML = '<div class="muted find-hint">לא נמצאו שירים. נסה לכתוב גם את שם האמן.</div>'; return; }
   box.innerHTML = F.results.map((x, i) => {
-    const state = x.have ? '<span class="badge">בספרייה</span>'
-      : F.added.has(x.id) ? '<span class="badge dec">✓ נוסף</span>'
-      : `<button class="btn sm primary" data-add="${i}">${ic("download", 14)}הורד</button>`;
+    const state = x.have ? `<span class="badge" title="בספרייה">${ic("check", 13)}<span class="bl">בספרייה</span></span>`
+      : F.added.has(x.id) ? `<span class="badge dec" title="נוסף">${ic("check", 13)}<span class="bl">נוסף</span></span>`
+      : `<button class="btn sm primary dl-btn" data-add="${i}" title="הורד" aria-label="הורד">${ic("download", 14)}<span class="bl">הורד</span></button>`;
     return `<div class="find-row">
       <button class="find-art" data-prev="${i}" title="האזנה לקטע">${x.art ? `<img src="${esc(x.art)}" alt="" loading="lazy">` : ""}
         <span class="find-play">${ic(F.prevId === x.id && !F.prev.paused ? "pause" : "play", 16)}</span></button>
@@ -1462,6 +1462,12 @@ function openSettings() {
       <button data-theme="light">${ic("sun", 16)}בהיר</button>
       <button data-theme="dark">${ic("moon", 16)}כהה</button>
     </div>
+    ${st.platform === "android" ? `<div class="muted" style="font-size:12.5px;margin:12px 0 6px">גודל הממשק – "לפי המכשיר" מגדיל אוטומטית כשהגופן בטלפון מוגדל</div>
+    <div class="theme-seg" id="bigSeg">
+      <button data-big="auto">${ic("settings", 16)}לפי המכשיר</button>
+      <button data-big="off">רגיל</button>
+      <button data-big="on">מוגדל</button>
+    </div>` : ""}
     ${updatesSection(st)}
     <div class="d-sec">התחברות (cookies.txt)</div>
     <p class="muted" style="font-size:12.5px;line-height:1.6;margin:0">${st.hasCookies ? "נמצא קובץ cookies.txt בתיקיית bin. משמש רק כשיוטיוב דורש התחברות (למשל סרטון מוגבל גיל). הקובץ מכיל פרטי התחברות לחשבון – אל תעביר אותו לאחרים." : "לא נמצא קובץ cookies.txt. רוב השירים יורדים בלעדיו."}</p>`);
@@ -1478,6 +1484,17 @@ function openSettings() {
     markTheme();
   };
   markTheme();
+  if ($("bigSeg")) {
+    const markBig = () => $("bigSeg").querySelectorAll("button").forEach((b) => b.classList.toggle("on", b.dataset.big === bigPref()));
+    $("bigSeg").onclick = (e) => {
+      const b = e.target.closest("button[data-big]");
+      if (!b) return;
+      localStorage.setItem("bigUi", b.dataset.big);
+      applyBig();
+      markBig();
+    };
+    markBig();
+  }
 }
 
 /* ------------------------------------------------------------ app updates */
@@ -1614,6 +1631,43 @@ function applyTheme() {
 darkQuery.addEventListener("change", applyTheme);
 window.niggunTheme = applyTheme; // called by the Android app when the phone switches day/night
 applyTheme();
+
+/* ============================================================ large text */
+// When the phone's font size is enlarged (common for older eyes) the layout gets roomier:
+// icon-only buttons, names on two lines and a player that folds into one slim row.
+// At the normal font size nothing changes.
+const bigPref = () => localStorage.getItem("bigUi") || "auto";
+function fontZoom() {
+  try { if (window.NiggunApp && NiggunApp.fontScale) return Math.max(50, NiggunApp.fontScale()) / 100; } catch {}
+  // fallback (older app): with line-height 1 a line is exactly as tall as the font really renders
+  const p = document.createElement("div");
+  p.style.cssText = "position:absolute;visibility:hidden;left:0;top:0;font-size:20px;line-height:1;white-space:nowrap;padding:0;border:0";
+  p.textContent = "Rez";
+  document.body.appendChild(p);
+  const z = p.offsetHeight / 20;
+  p.remove();
+  return z > 0.5 ? z : 1;
+}
+function applyBig() {
+  const z = fontZoom(), pref = bigPref();
+  const big = pref === "on" || (pref === "auto" && z >= 1.15);
+  document.documentElement.style.setProperty("--tz", Math.max(1, z).toFixed(3));
+  document.body.classList.toggle("big", big);
+  applyMini();
+}
+function applyMini() {
+  const mini = document.body.classList.contains("big") && localStorage.getItem("plMini") !== "0";
+  document.body.classList.toggle("mini", mini);
+  $("plFold").title = mini ? "הצג את הנגן המלא" : "הקטן את הנגן";
+  marqueeText = "";
+  renderPlayer();
+}
+$("plFold").onclick = () => {
+  localStorage.setItem("plMini", document.body.classList.contains("mini") ? "0" : "1");
+  applyMini();
+};
+window.niggunFontChanged = applyBig; // the Android app calls this when the phone's font size changes
+applyBig();
 
 /* ============================================================ start */
 paintIcons();

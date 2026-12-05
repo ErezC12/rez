@@ -721,3 +721,37 @@ html[data-theme="dark"] .sw input:checked + .tr { background: var(--accent); }
 .np-lyrics p.on { color: #fff; transform: scale(1.04); }
 .np-lyrics.plain p { font-size: 18px; font-weight: 600; color: rgba(255, 255, 255, .86); cursor: default; margin-bottom: 6px; }
 .np-lyrics .ly-msg { color: rgba(255, 255, 255, .7); font-size: 16px; padding-top: 30%; }
+
+/* ---------- large system font: roomier rows, icon buttons, foldable player ---------- */
+.pl-fold { display: none; }
+body.big { grid-template-rows: auto 1fr auto; }
+body.big .top { height: auto; min-height: 54px; padding-top: 6px; padding-bottom: 6px; }
+/* bottom tabs and small labels grow only a little, so the content keeps the room */
+body.big .tabs button { font-size: calc(12px * 1.15 / var(--tz)); }
+body.big .pl-seek span { font-size: calc(11.5px * 1.15 / var(--tz)); min-width: 0; }
+/* download / "in library" become round icons; names may take two lines */
+body.big .find-row { gap: 8px; }
+body.big .find-row .bl { display: none; }
+body.big .find-row .dl-btn { width: 46px; height: 46px; padding: 0; border-radius: 23px; justify-content: center; flex: none; }
+body.big .find-row .dl-btn svg { width: 22px; height: 22px; }
+body.big .find-row .badge { width: 34px; height: 34px; padding: 0; border-radius: 17px; justify-content: center; align-items: center; display: inline-flex; flex: none; }
+body.big .find-row .t, body.big .find-row .s, body.big .srow .t, body.big .srow .s {
+  white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden;
+}
+body.big .srow .score { display: none; }
+/* the fold button (only in large-text mode) */
+body.big .player { position: relative; }
+body.big .pl-fold { display: inline-flex; position: absolute; top: 4px; left: 6px; width: 34px; height: 34px; color: #b9b5cc; }
+body.big .pl-fold svg { width: 20px; height: 20px; transition: transform .2s; }
+/* folded player: one slim row – cover, name, play, unfold */
+body.mini .player { display: flex; flex-direction: row; align-items: center; gap: 10px; padding: 10px 12px 10px 6px; }
+body.mini .pl-now { order: 1; flex: 1; min-width: 0; margin: 0; justify-content: flex-start; gap: 10px; }
+body.mini .pl-now .pl-cover { width: 44px; height: 44px; border-radius: 8px; }
+body.mini .pl-center { order: 2; width: auto; flex: none; }
+body.mini .pl-btn.sm, body.mini #plPrev, body.mini #plNext { display: none; }
+body.mini .pl-seek { position: absolute; top: 0; left: 0; right: 0; }
+body.mini .pl-seek span { display: none; }
+body.mini .pl-seek input { height: 3px; border-radius: 0; }
+body.mini .pl-seek input::-webkit-slider-thumb { width: 0; height: 0; box-shadow: none; }
+body.mini .pl-fold { order: 3; position: static; }
+body.mini .pl-fold svg { transform: rotate(180deg); }
