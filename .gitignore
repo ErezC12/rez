@@ -1,0 +1,10 @@
+__pycache__/
+*.pyc
+app/android/build/
+*.keystore
+*.jks
+keystore-password.txt
+app_secret.txt
+settings.json
+cookies.txt
+bin/

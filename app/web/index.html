@@ -1,0 +1,272 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#15131f">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="apple-touch-icon" href="/web/icon-192.png">
+<title>Rez ♪</title>
+<link rel="icon" href="/web/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/web/app.css">
+</head>
+<body>
+
+<header class="top">
+  <div class="brand">
+    <img class="logo" src="/web/icon.svg" alt="">
+    <div>
+      <div class="brand-name">Rez</div>
+      <div class="brand-sub">הספרייה המוזיקלית שלך</div>
+    </div>
+  </div>
+  <nav class="tabs" id="tabs">
+    <button data-tab="library"><span data-i="library"></span>הספרייה שלי</button>
+    <button data-tab="download"><span data-i="download"></span>הורדות<span class="tab-badge" id="dlBadge"></span></button>
+    <button data-tab="suggest"><span data-i="spark"></span>הצעות</button>
+  </nav>
+  <div class="grow"></div>
+  <button class="chip" id="engineChip" title="מנוע ההורדה"><span class="dot" id="engineDot"></span><span id="engineText">בודק מנוע…</span></button>
+  <button class="icon-btn" id="btnSettings" title="הגדרות" data-i="settings"></button>
+</header>
+
+<main>
+  <!-- ============ Library ============ -->
+  <section class="tab" id="tab-library">
+    <aside class="lib-side">
+      <button class="side-item" data-f="all"><span data-i="music"></span><span class="lbl">כל השירים</span><span class="cnt" id="cntAll"></span></button>
+      <button class="side-item" data-f="recent"><span data-i="clock"></span><span class="lbl">נוספו לאחרונה</span><span class="cnt" id="cntRecent"></span></button>
+      <button class="side-item" data-f="fav"><span data-i="heart"></span><span class="lbl">מועדפים</span><span class="cnt" id="cntFav"></span></button>
+      <button class="side-item" data-f="played"><span data-i="history"></span><span class="lbl">ניגנת לאחרונה</span><span class="cnt" id="cntPlayed"></span></button>
+      <button class="side-item" data-f="top"><span data-i="flame"></span><span class="lbl">הכי מושמעים</span><span class="cnt" id="cntTop"></span></button>
+      <div class="side-title side-title-row">פלייליסטים<button class="link" id="btnNewPl">+ חדש</button></div>
+      <div id="plList"></div>
+      <div class="side-title">עשורים</div>
+      <div id="decadeList"></div>
+      <div class="side-title">ז'אנרים</div>
+      <div id="genreList"></div>
+      <div class="side-title">ארגון הספרייה</div>
+      <button class="side-item" data-f="unclassified"><span data-i="tag"></span><span class="lbl">לא מסווגים</span><span class="cnt" id="cntUncl"></span></button>
+      <button class="side-item" data-f="dups"><span data-i="copy"></span><span class="lbl">כפילויות</span><span class="cnt warn" id="cntDups"></span></button>
+      <div class="classify-box" id="classifyBox"></div>
+    </aside>
+
+    <div class="lib-main">
+      <div class="lib-head">
+        <div class="lib-title">
+          <h1 id="libTitle">כל השירים</h1>
+          <div class="lib-meta" id="libMeta"></div>
+        </div>
+        <div class="grow"></div>
+        <div class="search"><span data-i="search"></span><input id="libSearch" placeholder="חיפוש שיר או אמן…" autocomplete="off"></div>
+        <select id="libSort" class="select sm">
+          <option value="added">נוספו לאחרונה</option>
+          <option value="artist">לפי אמן</option>
+          <option value="title">לפי שם שיר</option>
+          <option value="year">לפי שנה</option>
+        </select>
+        <div class="seg-mini" id="viewSeg">
+          <button data-view="grid" title="תצוגת כרטיסים" data-i="grid"></button>
+          <button data-view="list" title="תצוגת רשימה" data-i="list"></button>
+        </div>
+      </div>
+      <div class="lib-actions" id="libActions">
+        <button class="btn primary" id="btnPlayAll"><span data-i="play"></span>נגן הכל</button>
+        <button class="btn" id="btnShuffleAll"><span data-i="shuffle"></span>ערבב</button>
+        <button class="btn pl-only" id="btnPlRename"><span data-i="edit"></span>שנה שם</button>
+        <button class="btn danger pl-only" id="btnPlDelete"><span data-i="trash"></span>מחק פלייליסט</button>
+        <button class="btn win-only" id="btnOpenView"><span data-i="folder"></span>פתח בתיקייה</button>
+      </div>
+      <div class="sync-banner" id="appUpdBanner"></div>
+      <div class="sync-banner" id="syncBanner"></div>
+      <div class="lib-chips" id="libChips"></div>
+      <div class="lib-body" id="libBody"></div>
+    </div>
+  </section>
+
+  <!-- ============ Downloads ============ -->
+  <section class="tab" id="tab-download">
+    <div class="dl-side">
+      <div class="card">
+        <div class="card-title"><span class="step">1</span>חיפוש שירים</div>
+        <div class="search find-box"><span data-i="search"></span><input id="findQ" placeholder="שם שיר, אמן או שניהם…" autocomplete="off" enterkeyhint="search"></div>
+        <div class="find-res" id="findRes"><div class="muted find-hint">מחפשים כמו בחנות מוזיקה, שומעים קטע ▶ ולוחצים <b>הורד</b>.<br>Rez ימצא ביוטיוב את הגרסה המקורית של השיר.</div></div>
+      </div>
+
+      <div class="card">
+        <div class="card-title"><span class="step">2</span>או: הדבקת קישורים</div>
+        <textarea id="links" spellcheck="false" placeholder="הדבק כאן קישורים מיוטיוב, כל אחד בשורה נפרדת.&#10;אפשר גם לכתוב שם של שיר והתוכנה תחפש אותו."></textarea>
+        <div class="parse" id="parseSummary">אפשר להדביק רשימה שלמה, גם עם טקסט מסביב לקישורים.</div>
+        <div class="row-btns">
+          <button class="btn primary grow" id="btnAdd" disabled>הוסף לרשימה</button>
+          <button class="btn" id="btnPaste"><span data-i="clip"></span>הדבק</button>
+          <button class="btn" id="btnClearInput">נקה</button>
+        </div>
+        <div class="hint">טיפ: <b>Ctrl+Enter</b> מוסיף לרשימה</div>
+      </div>
+
+      <div class="card">
+        <div class="card-title"><span class="step">3</span>פורמט ושמירה</div>
+        <div class="seg" id="kindSeg">
+          <button data-kind="mp3"><span data-i="music"></span><b>MP3</b><small>שמע בלבד</small></button>
+          <button data-kind="mp4"><span data-i="video"></span><b>MP4</b><small>וידאו</small></button>
+        </div>
+        <label class="field-label" id="qualityLabel">איכות</label>
+        <select id="qualityMp3" class="select">
+          <option value="0">הטובה ביותר (מומלץ)</option>
+          <option value="192K">192 kbps</option>
+          <option value="128K">128 kbps · קובץ קטן</option>
+        </select>
+        <select id="qualityMp4" class="select">
+          <option value="1080">1080p · Full HD (מומלץ)</option>
+          <option value="720">720p · HD</option>
+          <option value="480">480p · קובץ קטן</option>
+          <option value="max">מקסימלית (עד 4K, לא כל נגן תומך)</option>
+        </select>
+        <div class="field-label">תיקיית הספרייה</div>
+        <button class="folder-box" id="folderBox">
+          <span class="folder-ic" data-i="folderFill"></span>
+          <span class="folder-txt"><b id="folderName"></b><small id="folderPath" dir="ltr"></small></span>
+          <span class="folder-change">שנה…</span>
+        </button>
+        <div class="org-note" id="orgNote"></div>
+      </div>
+    </div>
+
+    <div class="dl-queue" id="queuePanel">
+      <div class="q-head">
+        <div class="q-title">רשימת הורדה <span class="count" id="qCount">0</span></div>
+        <button class="btn sm" id="btnClearDone">נקה שהסתיימו</button>
+        <button class="btn sm" id="btnClearAll">נקה הכל</button>
+        <button class="btn sm" id="btnLog"><span data-i="log"></span>יומן טכני</button>
+      </div>
+      <div class="q-list" id="qList">
+        <div class="empty" id="qEmpty">
+          <div class="empty-ic" data-i="download"></div>
+          <h3>הרשימה ריקה</h3>
+          <p>הדבק קישורים או שמות שירים ולחץ <b>הוסף לרשימה</b>,<br>או בחר שירים מלשונית <b>הצעות</b>.<br>כל קישור מוריד שיר אחד בדיוק, גם אם נלקח מתוך מיקס או פלייליסט.</p>
+        </div>
+        <div id="qRows"></div>
+      </div>
+      <div class="drawer" id="drawer">
+        <div class="drawer-head"><span id="drawerTitle">יומן טכני</span><button class="link" id="btnCopyLog">העתק</button><button class="link" id="btnCloseLog">סגור</button></div>
+        <pre id="drawerText"></pre>
+      </div>
+      <div class="q-foot">
+        <div class="overall">
+          <div class="bar"><div id="barFill"></div></div>
+          <div class="stats" id="qStats">אין שירים ברשימה</div>
+        </div>
+        <button class="btn big win-only" id="btnOpenFolder"><span data-i="folder"></span>פתח תיקייה</button>
+        <button class="btn big primary" id="btnStart" disabled><span id="btnStartIc" data-i="download"></span><span id="btnStartText">הורד</span></button>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ Suggestions ============ -->
+  <section class="tab" id="tab-suggest">
+    <div class="sg-head">
+      <div>
+        <h1>הצעות להורדה</h1>
+        <p class="muted">Rez אוסף את ה"מיקסים" של יוטיוב לשירים שבחרת, מסיר כפילויות ושירים שכבר יש לך,
+          ומדרג לפי כמה מיקסים כל שיר מופיע. השירים המובילים מקבלים גם זיהוי שנה וז'אנר.</p>
+      </div>
+      <div class="sg-controls">
+        <label class="field-label">מבוסס על</label>
+        <select class="select" id="sgSeeds"></select>
+        <label class="field-label">כמה שירים לדגום</label>
+        <select class="select" id="sgLimit">
+          <option value="15">15 (מהיר)</option>
+          <option value="40" selected>40</option>
+          <option value="100">100 (יסודי)</option>
+        </select>
+        <button class="btn primary" id="btnSuggest"><span data-i="spark"></span>מצא הצעות</button>
+      </div>
+    </div>
+    <div class="sg-status" id="sgStatus"></div>
+    <div class="sg-filters" id="sgFilters"></div>
+    <div class="sg-list" id="sgList"></div>
+    <div class="sg-foot" id="sgFoot">
+      <span id="sgSelInfo"></span>
+      <button class="link" id="sgSelAll">בחר הכל</button>
+      <button class="link" id="sgSelNone">נקה בחירה</button>
+      <div class="grow"></div>
+      <button class="btn primary big" id="sgAdd" disabled><span data-i="download"></span><span id="sgAddText">הוסף להורדה</span></button>
+    </div>
+  </section>
+</main>
+
+<!-- ============ Player ============ -->
+<footer class="player" id="player">
+  <div class="pl-now">
+    <img class="pl-cover" id="plCover" alt="">
+    <div class="pl-txt"><div class="pl-title" id="plTitle">לא מתנגן כלום</div><div class="pl-artist" id="plArtist">בחר שיר מהספרייה</div></div>
+    <div class="pl-line" id="plLineBox"><span id="plLine">בחר שיר מהספרייה</span></div>
+  </div>
+  <div class="pl-center">
+    <div class="pl-btns">
+      <button class="pl-btn sm" id="plShuffle" title="ערבוב" data-i="shuffle"></button>
+      <button class="pl-btn" id="plPrev" title="הקודם" data-i="next"></button>
+      <button class="pl-btn main" id="plPlay" title="נגן / השהה" data-i="play"></button>
+      <button class="pl-btn" id="plNext" title="הבא" data-i="prev"></button>
+      <button class="pl-btn sm" id="plRepeat" title="חזרה" data-i="repeat"></button>
+    </div>
+    <div class="pl-seek">
+      <span id="plCur">0:00</span>
+      <input type="range" class="seek" id="plSeek" min="0" max="1000" value="0">
+      <span id="plDur">0:00</span>
+    </div>
+  </div>
+  <div class="pl-vol">
+    <button class="pl-btn sm" id="plMute" data-i="volume"></button>
+    <input type="range" id="plVol" min="0" max="100" value="80">
+  </div>
+</footer>
+
+<!-- ============ Now playing (full screen) ============ -->
+<div class="np" id="np">
+  <div class="np-bg"><img id="npBg" alt=""></div>
+  <div class="np-inner">
+    <div class="np-top">
+      <button class="np-icon" id="npClose" title="סגור" data-i="down"></button>
+      <div class="np-ctx"><small>מנגן מתוך</small><b id="npCtx"></b></div>
+      <button class="np-icon" id="npLyr" title="מילים" data-i="mic"></button>
+      <button class="np-icon" id="npMore" title="עוד" data-i="more"></button>
+    </div>
+    <div class="np-art-wrap" id="npArtWrap"><img class="np-art" id="npArt" alt="" draggable="false"><div class="np-lyrics" id="npLyrics"></div></div>
+    <div class="np-meta">
+      <button class="np-heart" id="npHeart" title="מועדפים" data-i="heart"></button>
+      <div><div class="np-title" id="npTitle"></div><div class="np-artist" id="npArtist"></div></div>
+    </div>
+    <div class="np-seek">
+      <input type="range" class="seek" id="npSeek" min="0" max="1000" value="0">
+      <div class="np-times"><span id="npCur">0:00</span><span id="npDur">0:00</span></div>
+    </div>
+    <div class="np-ctrl">
+      <button class="np-btn sm" id="npShuffle" title="ערבוב" data-i="shuffle"></button>
+      <button class="np-btn" id="npPrev" title="הקודם" data-i="next"></button>
+      <button class="np-btn main" id="npPlay" title="נגן / השהה" data-i="play"></button>
+      <button class="np-btn" id="npNext" title="הבא" data-i="prev"></button>
+      <button class="np-btn sm" id="npRepeat" title="חזרה" data-i="repeat"></button>
+    </div>
+    <div class="np-upnext" id="npUpNext"></div>
+  </div>
+</div>
+
+<div class="overlay" id="overlay"><div class="dialog" id="dialog"></div></div>
+<div class="menu" id="menu"></div>
+<div class="toast" id="toast"></div>
+<div class="offline" id="offline">
+  <div class="offline-box">
+    <img src="/web/icon-192.png" alt="" width="72" height="72">
+    <h2>Rez לא פועל כרגע</h2>
+    <p>מנוע ההורדה והספרייה רצים באפליקציה Termux.<br>פתח אותה – Rez יעלה מעצמו תוך כמה שניות.</p>
+    <a class="btn primary big" id="btnOpenTermux" href="intent:#Intent;package=com.termux;end">פתח את Termux</a>
+    <button class="link" id="btnRetry">נסה שוב</button>
+  </div>
+</div>
+<audio id="audio" preload="metadata"></audio>
+
+<script src="/web/app.js"></script>
+</body>
+</html>
