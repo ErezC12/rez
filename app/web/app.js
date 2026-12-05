@@ -625,6 +625,8 @@ function renderPlayer() {
     $("plCover").setAttribute("src", cover);
   }
   setIcon($("plPlay"), audio.paused ? "play" : "pause");
+  if ($("plTabCover").getAttribute("src") !== cover) $("plTabCover").setAttribute("src", cover);
+  $("plTab").classList.toggle("playing", !!s && !audio.paused);
   setMarquee(s ? [s.title, s.artist, s.year].filter(Boolean).join("  ·  ") : "בחר שיר מהספרייה");
   if (npOpen()) renderNP();
   if (s && "mediaSession" in navigator) {
@@ -909,7 +911,9 @@ function renderFind(err) {
   const box = $("findRes");
   if (err) { box.innerHTML = `<div class="find-hint" style="color:var(--bad)">${esc(err)}</div>`; return; }
   if (!F.results.length) { box.innerHTML = '<div class="muted find-hint">לא נמצאו שירים. נסה לכתוב גם את שם האמן.</div>'; return; }
-  box.innerHTML = F.results.map((x, i) => {
+  const left = findLeft().length;
+  box.innerHTML = (left > 1 ? `<div class="find-all"><span class="muted">${F.results.length} שירים נמצאו</span>
+      <button class="btn sm" id="findAll">${ic("download", 14)}הורד את כולם (${left})</button></div>` : "") + F.results.map((x, i) => {
     const state = x.have ? `<span class="badge" title="בספרייה">${ic("check", 13)}<span class="bl">בספרייה</span></span>`
       : F.added.has(x.id) ? `<span class="badge dec" title="נוסף">${ic("check", 13)}<span class="bl">נוסף</span></span>`
       : `<button class="btn sm primary dl-btn" data-add="${i}" title="הורד" aria-label="הורד">${ic("download", 14)}<span class="bl">הורד</span></button>`;
@@ -920,7 +924,22 @@ function renderFind(err) {
       ${state}</div>`;
   }).join("");
 }
+// results that are not in the library and were not added yet
+const findLeft = () => F.results.filter((x) => !x.have && !F.added.has(x.id));
+const findEntry = (x) => { const name = x.artist + " - " + x.title; return { query: name, title: name, match: { artist: x.artist, track: x.title, duration: x.duration } }; };
 $("findRes").addEventListener("click", async (e) => {
+  if (e.target.closest("#findAll")) {
+    const list = findLeft();
+    if (!list.length) return;
+    if (!(await confirmBox("הורדת כל התוצאות", `${list.length} שירים יתווספו לרשימת ההורדות. אפשר להסיר כל שיר מהרשימה בלחיצה על ✕.`, `הורד ${list.length} שירים`))) return;
+    await api("/api/queue/add", { entries: list.map(findEntry) });
+    list.forEach((x) => F.added.add(x.id));
+    renderFind();
+    if (!S.st || !S.st.running) await api("/api/queue/start", {});
+    toast(`${list.length} שירים נוספו ומתחילים לרדת`, "ok");
+    poll0();
+    return;
+  }
   const pv = e.target.closest("[data-prev]"), add = e.target.closest("[data-add]");
   if (pv) {
     const x = F.results[+pv.dataset.prev];
@@ -931,8 +950,7 @@ $("findRes").addEventListener("click", async (e) => {
   }
   if (add) {
     const x = F.results[+add.dataset.add];
-    const name = x.artist + " - " + x.title;
-    await api("/api/queue/add", { entries: [{ query: name, title: name, match: { artist: x.artist, track: x.title, duration: x.duration } }] });
+    await api("/api/queue/add", { entries: [findEntry(x)] });
     F.added.add(x.id);
     renderFind();
     if (!S.st || !S.st.running) await api("/api/queue/start", {});
@@ -1063,19 +1081,68 @@ $("npShuffle").onclick = () => { S.pl.shuffle = !S.pl.shuffle; savePl(); renderN
 $("npRepeat").onclick = () => { S.pl.repeat = { off: "all", all: "one", one: "off" }[S.pl.repeat]; savePl(); renderNP(); toast($("plRepeat").title); };
 $("npMore").onclick = (e) => { const s = currentSong(); if (s) { const r = e.currentTarget.getBoundingClientRect(); songMenu(s, r.right, r.bottom + 4); } };
 // tap the player bar (not its buttons) to open the full-screen player
-$("player").addEventListener("click", (e) => { if (!e.target.closest("button, input")) openNP(); });
+$("player").addEventListener("click", (e) => {
+  if ($("player").dragged) { $("player").dragged = false; return; }
+  if (!e.target.closest("button, input")) openNP();
+});
+// swipe up: full-screen player. Swipe right: tuck the player away into a small tab on the screen edge.
 (() => {
-  let y0 = null, x0 = 0;
-  $("player").addEventListener("pointerdown", (e) => { if (!e.target.closest("input")) { y0 = e.clientY; x0 = e.clientX; } });
-  $("player").addEventListener("pointermove", (e) => {
+  const pl = $("player");
+  let y0 = null, x0 = 0, dx = 0;
+  pl.addEventListener("pointerdown", (e) => {
+    if (e.target.closest("input")) return;
+    y0 = e.clientY; x0 = e.clientX; dx = 0; pl.dragged = false;
+  });
+  pl.addEventListener("pointermove", (e) => {
     if (y0 === null) return;
     const dy = e.clientY - y0;
-    if (dy < -35 && Math.abs(e.clientX - x0) < Math.abs(dy)) { y0 = null; openNP(); }
+    dx = e.clientX - x0;
+    if (!pl.dragged && dy < -35 && Math.abs(dx) < Math.abs(dy)) { y0 = null; openNP(); return; }
+    if (pl.dragged || (dx > 14 && dx > Math.abs(dy))) {
+      if (!pl.dragged) { pl.dragged = true; try { pl.setPointerCapture(e.pointerId); } catch {} }
+      const d = Math.max(0, dx);
+      pl.style.transition = "none";
+      pl.style.transform = `translateX(${d}px)`;
+      pl.style.opacity = String(Math.max(0.35, 1 - d / 420));
+    }
   });
-  const reset = () => (y0 = null);
-  $("player").addEventListener("pointerup", reset);
-  $("player").addEventListener("pointercancel", reset);
+  const end = () => {
+    if (y0 === null) return;
+    y0 = null;
+    if (pl.dragged && dx > Math.min(110, pl.clientWidth * 0.28)) parkPlayer(true);
+    else { pl.style.transition = ""; pl.style.transform = ""; pl.style.opacity = ""; }
+  };
+  pl.addEventListener("pointerup", end);
+  pl.addEventListener("pointercancel", end);
+  // the tab: tap it, or pull it to the left, and the player comes back
+  const tab = $("plTab");
+  let tx = null;
+  tab.addEventListener("pointerdown", (e) => (tx = e.clientX));
+  tab.addEventListener("pointerup", (e) => { if (tx !== null && e.clientX - tx < -15) parkPlayer(false); tx = null; });
+  tab.addEventListener("click", () => parkPlayer(false));
+  $("plTabCover").addEventListener("error", (e) => e.target.removeAttribute("src"));
+  try { if (localStorage.getItem("plParked") === "1") document.body.classList.add("parked"); } catch {}
 })();
+function parkPlayer(on) {
+  const pl = $("player");
+  if (on === document.body.classList.contains("parked")) return;
+  try { localStorage.setItem("plParked", on ? "1" : "0"); } catch {}
+  if (on) {
+    pl.style.transition = "transform .2s ease, opacity .2s";
+    pl.style.transform = "translateX(110%)";
+    pl.style.opacity = "0";
+    setTimeout(() => { document.body.classList.add("parked"); pl.style.transition = pl.style.transform = pl.style.opacity = ""; }, 200);
+  } else {
+    document.body.classList.remove("parked");
+    pl.style.transition = "none";
+    pl.style.transform = "translateX(100%)";
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      pl.style.transition = "transform .25s ease";
+      pl.style.transform = "";
+      setTimeout(() => { pl.style.transition = ""; marqueeText = ""; renderPlayer(); }, 260);
+    }));
+  }
+}
 
 // gestures: swipe the cover left/right to change song, drag the screen down to close
 (() => {
