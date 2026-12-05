@@ -410,8 +410,11 @@ function renderLib() {
   if (!S.songs.length) {
     body.innerHTML = `<div class="empty"><div class="empty-ic" data-i="music"></div><h3>הספרייה ריקה</h3>
       <p>השירים שתוריד יופיעו כאן, מסודרים לפי עשורים וז'אנרים.<br>עבור ללשונית <b>הורדות</b> כדי להתחיל.</p>
-      ${S.st && S.st.platform === "android" ? '<button class="btn primary big" style="margin-top:16px" id="emptySync">העתק את השירים מהמחשב</button>' : ""}</div>`;
+      ${S.st && S.st.platform === "android" && (S.st.updates || {}).hasCode
+        ? '<button class="btn primary big" style="margin-top:16px" id="emptySync">העתק את השירים מהמחשב</button>'
+        : '<button class="btn primary big" style="margin-top:16px" id="emptyFind">חפש שירים להורדה</button>'}</div>`;
     if ($("emptySync")) $("emptySync").onclick = () => openPcLibrary();
+    if ($("emptyFind")) $("emptyFind").onclick = () => setTab("download");
     paintIcons(body);
     return;
   }
