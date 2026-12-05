@@ -41,6 +41,8 @@
       <button class="side-item win-only" id="btnUsb"><span data-i="external"></span><span class="lbl">העתקה לדיסק און קי</span><span class="cnt"></span></button>
       <button class="side-item" data-f="played"><span data-i="history"></span><span class="lbl">ניגנת לאחרונה</span><span class="cnt" id="cntPlayed"></span></button>
       <button class="side-item" data-f="top"><span data-i="flame"></span><span class="lbl">הכי מושמעים</span><span class="cnt" id="cntTop"></span></button>
+      <div class="side-title">מיקסים</div>
+      <div id="mixList"></div>
       <div class="side-title side-title-row">פלייליסטים<button class="link" id="btnNewPl">+ חדש</button></div>
       <div id="plList"></div>
       <div class="side-title">עשורים</div>
@@ -185,6 +187,7 @@
         <button class="btn primary" id="btnSuggest"><span data-i="spark"></span>מצא הצעות</button>
       </div>
     </div>
+    <div class="an-box" id="anBox"></div>
     <div class="sg-status" id="sgStatus"></div>
     <div class="sg-filters" id="sgFilters"></div>
     <div class="sg-list" id="sgList"></div>
@@ -220,6 +223,7 @@
     </div>
   </div>
   <div class="pl-vol">
+    <button class="pl-btn sm" id="plQueue" title="הבא בתור" data-i="list"></button>
     <button class="pl-btn sm" id="plMute" data-i="volume"></button>
     <input type="range" id="plVol" min="0" max="100" value="80">
   </div>
@@ -235,6 +239,7 @@
     <div class="np-top">
       <button class="np-icon" id="npClose" title="סגור" data-i="down"></button>
       <div class="np-ctx"><small>מנגן מתוך</small><b id="npCtx"></b></div>
+      <button class="np-icon np-car" id="npCar" title="מצב רכב – כפתורים גדולים">🚗</button>
       <button class="np-icon" id="npLyr" title="מילים" data-i="mic"></button>
       <button class="np-icon" id="npMore" title="עוד" data-i="more"></button>
     </div>
@@ -271,6 +276,19 @@
   </div>
 </div>
 <audio id="audio" preload="metadata"></audio>
+<!-- car / big-button mode -->
+<div class="car" id="car">
+  <div class="car-top"><button class="car-x" id="carX">✕ יציאה</button><span class="car-clock" id="carClock"></span></div>
+  <div class="car-mid" id="carMid"><img class="car-art" id="carArt" alt=""><div class="car-txt"><div class="car-title" id="carTitle"></div><div class="car-artist" id="carArtist"></div></div></div>
+  <div class="car-bar"><div class="car-fill" id="carFill"></div></div>
+  <div class="car-btns">
+    <button class="car-btn" id="carPrev" title="הקודם" data-i="next"></button>
+    <button class="car-btn main" id="carPlay" title="נגן / השהה" data-i="play"></button>
+    <button class="car-btn" id="carNext" title="הבא" data-i="prev"></button>
+  </div>
+</div>
+<!-- PC: a phone asks to use this library -->
+<div class="dev-req" id="devReq"></div>
 
 <script src="/web/app.js"></script>
 </body>

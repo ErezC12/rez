@@ -201,6 +201,10 @@ DEFAULTS = {
     "smartNames": True, "byDecade": IS_WIN, "byGenre": IS_WIN,
     # updates: the PC serves new versions on the home network, the phone fetches them
     "phoneUpdates": False, "phoneCode": "", "pcAddr": "", "pcCode": "", "autoEngine": True,
+    # PC: phones the owner approved ({id: {name, status: pending|ok|blocked, send}})
+    "devices": {},
+    # phone: its own identity towards the PC, and whether to send its downloads there
+    "deviceId": "", "deviceName": "", "sendToPc": True,
 }
 
 
@@ -568,6 +572,125 @@ def find_songs(q):
             "preview": r.get("previewUrl", ""), "have": key in keys,
         })
     return out
+
+
+# ---------------------------------------------------------------- new songs from my artists
+
+artist_new = {"running": False, "done": 0, "total": 0, "ts": 0, "results": [], "error": ""}
+ARTIST_SPLIT_RE = re.compile(r"\s+(?:feat\.?|ft\.?|featuring|x|vs\.?|עם)\s+|\s*;\s*", re.I)
+
+
+NOT_NEW_RE = re.compile(r"(?i)\b(mixed|remaster(ed)?|anniversary|deluxe|greatest hits|best of|the best|live|reissue|collection|hits)\b")
+
+
+def _base_song_title(t):
+    """"Song (Remastered 2024)" / "Song - Live" -> "Song" """
+    t = re.sub(r"\s*[\(\[][^\)\]]*[\)\]]", "", t or "")
+    t = re.sub(r"\s+-\s+.*$", "", t)
+    return re.sub(r"\s+(19|20)\d\d$", "", t).strip()  # "Song 2026" (a new recording of an old song)
+
+
+def _artist_new_path():
+    return os.path.join(library.data_dir, "new_from_artists.json")
+
+
+def artist_new_load():
+    if not artist_new["ts"]:
+        d = read_json(_artist_new_path(), {})
+        artist_new.update(ts=d.get("ts", 0), results=d.get("results", []))
+    return artist_new
+
+
+def artist_new_public():
+    artist_new_load()
+    with library.lock:
+        mine = [(norm(s.get("artist", "")), norm(s.get("title", ""))) for s in library.songs.values()]
+    keys = {a + "|" + t for a, t in mine}
+    res = []
+    for r in artist_new["results"]:
+        a, t = norm(r["artist"]), norm(r["title"])
+        have = (a + "|" + t) in keys or any(ma and (ma in a or a in ma) and similar(mt, t) > 0.85 for ma, mt in mine)
+        res.append(dict(r, have=have))
+    return {k: v for k, v in artist_new.items() if k != "results"} | {"results": res}
+
+
+def artist_new_refresh():
+    """Look up the songs the artists you listen to most released during the last year."""
+    if artist_new["running"]:
+        return
+    artist_new.update(running=True, done=0, total=0, error="")
+    try:
+        counts, names = {}, {}
+        with library.lock:
+            for s in library.songs.values():
+                main = ARTIST_SPLIT_RE.split(s.get("artist") or "")[0].strip()
+                if main:
+                    k = norm(main)
+                    counts[k] = counts.get(k, 0) + 1
+                    names.setdefault(k, main)
+        top = sorted(counts, key=lambda k: -counts[k])[:20]
+        artist_new["total"] = len(top)
+        since = time.strftime("%Y-%m-%d", time.gmtime(time.time() - 365 * 86400))
+        out, seen, per_artist = [], set(), {}
+        for k in top:
+            name = names[k]
+            country = "IL" if has_hebrew(name) else "US"
+            try:
+                found = http_json("https://itunes.apple.com/search?" + urllib.parse.urlencode(
+                    {"term": name, "entity": "musicArtist", "limit": 5, "country": country}), "itq", 0.5).get("results", [])
+                match = next((a for a in found if similar(a.get("artistName", ""), name) > 0.85), None)
+                if not match:
+                    continue
+                songs = http_json("https://itunes.apple.com/lookup?" + urllib.parse.urlencode(
+                    {"id": match["artistId"], "entity": "song", "limit": 100, "sort": "recent", "country": country}), "itq", 0.5).get("results", [])
+                # the whole catalogue too, to tell a brand-new song from an old hit that was re-released
+                catalogue = http_json("https://itunes.apple.com/lookup?" + urllib.parse.urlencode(
+                    {"id": match["artistId"], "entity": "song", "limit": 200, "country": country}), "itq", 0.5).get("results", [])
+                # the artist's best-known songs: the originals of old hits that were recorded again
+                catalogue += [r for r in http_json("https://itunes.apple.com/search?" + urllib.parse.urlencode(
+                    {"term": name, "entity": "song", "attribute": "artistTerm", "limit": 200, "country": country}), "itq", 0.5).get("results", [])
+                    if r.get("artistId") == match["artistId"]]
+            except Exception as e:
+                artist_new["error"] = str(e)
+                continue
+            finally:
+                artist_new["done"] += 1
+            first = {}  # each song's earliest release in the catalogue
+            for r in songs + catalogue:
+                if r.get("wrapperType") == "track" and r.get("releaseDate"):
+                    t = norm(_base_song_title(r.get("trackName", "")))
+                    d = r["releaseDate"][:10]
+                    if t and (t not in first or d < first[t]):
+                        first[t] = d
+            for r in songs:
+                if r.get("wrapperType") != "track":
+                    continue
+                released = (r.get("releaseDate") or "")[:10]
+                title = PY_CLEAN_RE.sub("", r.get("trackName", "")).strip()
+                if not title or released < since or VARIANT_RE.search(title) or NOT_NEW_RE.search(r.get("trackName", "")) \
+                        or NOT_NEW_RE.search(r.get("collectionName", "")):
+                    continue
+                if first.get(norm(_base_song_title(title)), released) < since:
+                    continue  # an old song on a new release (best-of, anniversary edition…)
+                if per_artist.get(match["artistId"], 0) >= 10:
+                    break  # newest first: keep room for the other artists
+                per_artist[match["artistId"]] = per_artist.get(match["artistId"], 0) + 1
+                key = norm(r.get("artistName", "")) + "|" + norm(title)
+                if key in seen:
+                    continue
+                seen.add(key)
+                out.append({
+                    "id": r.get("trackId"), "title": title, "artist": r.get("artistName", ""), "album": r.get("collectionName", ""),
+                    "year": int(released[:4]) if released[:4].isdigit() else None, "released": released,
+                    "duration": round((r.get("trackTimeMillis") or 0) / 1000),
+                    "art": (r.get("artworkUrl100") or "").replace("100x100bb", "300x300bb"), "preview": r.get("previewUrl", ""),
+                })
+        out.sort(key=lambda r: r["released"], reverse=True)
+        artist_new.update(results=out[:80], ts=int(time.time()))
+        if os.path.isdir(library.dir):
+            write_json(_artist_new_path(), {"ts": artist_new["ts"], "results": artist_new["results"]})
+    finally:
+        artist_new["running"] = False
 
 
 def pick_youtube(cands, artist, track, duration):
@@ -1859,6 +1982,12 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError:
                 d = 0
             return self._json(get_lyrics(urllib.parse.unquote(path[12:]), d))
+        if path == "/api/artist-new":
+            d = artist_new_public()
+            if not d["running"] and time.time() - d["ts"] > 86400 and library.songs:
+                threading.Thread(target=artist_new_refresh, daemon=True).start()
+                d["running"] = True
+            return self._json(d)
         if path == "/api/find":
             try:
                 return self._json({"ok": True, "results": find_songs(qs.get("q", [""])[0])})
@@ -1936,6 +2065,23 @@ class Handler(BaseHTTPRequestHandler):
             downloader.clear(b.get("what", "done"))
         elif path == "/api/pick-folder":
             r["path"] = pick_folder(settings["outDir"])
+        elif path == "/api/devices/set":  # PC: approve / block / allow sending / forget a phone
+            with settings_lock:
+                devs = settings.setdefault("devices", {})
+                d = devs.get(b.get("id", ""))
+                if d:
+                    if b.get("remove"):
+                        devs.pop(b["id"], None)
+                    else:
+                        if b.get("status") in ("ok", "blocked", "pending"):
+                            d["status"] = b["status"]
+                        if "send" in b:
+                            d["send"] = bool(b["send"])
+                    save_settings()
+        elif path == "/api/send/now":  # phone: send my downloads to the PC now
+            threading.Thread(target=send_to_pc, daemon=True).start()
+        elif path == "/api/artist-new/refresh":
+            threading.Thread(target=artist_new_refresh, daemon=True).start()
         elif path == "/api/export/drives":
             r["drives"] = list_drives()
         elif path == "/api/export/pick":
@@ -2005,10 +2151,12 @@ class Handler(BaseHTTPRequestHandler):
 
 def state_payload():
     upd = {"on": bool(update_state["server"]), "code": settings.get("phoneCode", ""), "ips": lan_ips() if update_state["server"] else [],
-           "error": update_state["error"]} if IS_WIN else \
+           "error": update_state["error"],
+           "devices": [dict(d, id=k) for k, d in settings.get("devices", {}).items()]} if IS_WIN else \
           {"pcAddr": settings.get("pcAddr", ""), "hasCode": bool(settings.get("pcCode")), "apkReady": os.path.isfile(os.path.join(LOCAL, "niggun.apk")),
            "sync": {k: v for k, v in sync_state.items() if k != "stop"}, "trash": trash_info(),
-           "available": update_state.get("available", "")}
+           "available": update_state.get("available", ""),
+           "pair": pair_state["status"], "send": send_state, "deviceName": device_name()}
     return {
         "app": APP_INFO, "updates": upd,
         "settings": settings, "engine": engine,
@@ -2189,12 +2337,14 @@ class UpdateHandler(BaseHTTPRequestHandler):
             page = INSTALL_PAGE.replace("@@CMD@@", 'curl -fsSL "http://%s/rez-install?code=%s" -o rez-install.sh && bash rez-install.sh' % (host, code))
             page = page.replace("@@APK@@", "/rez.apk?code=" + code).replace("@@CODE@@", code)
             return self._out(200, page.encode("utf-8"), "text/html; charset=utf-8")
+        if u.path == "/niggun/can-send":
+            why = pc_device_refusal(urllib.parse.parse_qs(u.query), need_send=True)
+            return self._out(403 if why else 200, json.dumps({"error": why} if why else {"ok": True}).encode())
         if u.path in ("/niggun/library", "/niggun/song", "/niggun/cover"):
             qs = urllib.parse.parse_qs(u.query)
-            code = qs.get("code", [""])[0]
-            if not settings.get("phoneCode") or not secrets.compare_digest(code, settings["phoneCode"]):
-                time.sleep(1)
-                return self._out(403, b'{"error":"bad code"}')
+            why = pc_device_refusal(qs)
+            if why:
+                return self._out(403, json.dumps({"error": why}).encode())
             if u.path == "/niggun/library":
                 songs = [{k: s.get(k) for k in ("id", "videoId", "file", "title", "artist", "year", "genre", "kind", "size")}
                          for s in library.list()]
@@ -2218,6 +2368,94 @@ class UpdateHandler(BaseHTTPRequestHandler):
                     pass
             return
         self._out(404, b"{}")
+
+    def do_POST(self):
+        """A phone sends a song it downloaded (only phones approved for sending)."""
+        u = urllib.parse.urlparse(self.path)
+        qs = urllib.parse.parse_qs(u.query)
+        length = int(self.headers.get("Content-Length") or 0)
+        if u.path not in ("/niggun/upload", "/niggun/upload-cover") or length <= 0 or length > 300 * 1048576:
+            return self._out(400, b"{}")
+        why = pc_device_refusal(qs, need_send=True)
+        if why:
+            left = length  # read what was sent, so the phone gets the answer instead of a dropped connection
+            while left > 0:
+                chunk = self.rfile.read(min(left, 256 * 1024))
+                if not chunk:
+                    break
+                left -= len(chunk)
+            return self._out(403, json.dumps({"error": why}).encode())
+        if u.path == "/niggun/upload":
+            name = os.path.basename(qs.get("file", [""])[0].replace("\\", "/"))
+            if not name.lower().endswith(MEDIA_EXT) or name.startswith("."):
+                return self._out(400, b"{}")
+            dest = os.path.join(library.dir, name)
+        else:
+            vid = qs.get("vid", [""])[0]
+            if not re.match(r"^[A-Za-z0-9_-]{11}$", vid):
+                return self._out(400, b"{}")
+            dest = os.path.join(library.data_dir, "covers", vid + ".jpg")
+        if os.path.exists(dest):
+            self.rfile.read(length)
+            return self._out(200, b'{"ok":true,"skipped":true}')
+        os.makedirs(os.path.dirname(dest), exist_ok=True)
+        left = length
+        with open(dest + ".part", "wb") as f:
+            while left > 0:
+                chunk = self.rfile.read(min(left, 256 * 1024))
+                if not chunk:
+                    break
+                f.write(chunk)
+                left -= len(chunk)
+        if left:
+            os.remove(dest + ".part")
+            return self._out(400, b"{}")
+        os.replace(dest + ".part", dest)
+        if u.path == "/niggun/upload":
+            _rescan_soon()
+        return self._out(200, b'{"ok":true}')
+
+
+def pc_device_refusal(qs, need_send=False):
+    """PC: None when this phone may use the library, else the refusal reason.
+    A phone needs the code AND the owner's approval on this PC; sending songs here needs a second permission."""
+    code = qs.get("code", [""])[0]
+    if not settings.get("phoneCode") or not secrets.compare_digest(code, settings["phoneCode"]):
+        time.sleep(1)
+        return "bad code"
+    dev, name = qs.get("dev", [""])[0], qs.get("name", [""])[0].strip()[:40]
+    if not re.match(r"^[\w-]{16,64}$", dev):
+        return "update"  # an old Rez on the phone, from before approvals
+    devices = settings.setdefault("devices", {})
+    d = devices.get(dev)
+    if not d:
+        devices[dev] = {"name": name or "טלפון", "status": "pending", "send": False, "seen": int(time.time())}
+        save_settings()
+        return "pending"
+    d["seen"] = int(time.time())
+    if name and name != d.get("name"):
+        d["name"] = name
+        save_settings()
+    if d.get("status") != "ok":
+        return d.get("status") or "pending"
+    if need_send and not d.get("send"):
+        return "nosend"
+    return None
+
+
+_rescan_timer = [None]
+
+
+def _rescan_soon():
+    """PC: new songs arrived from a phone – add them to the library once the batch settles."""
+    if _rescan_timer[0]:
+        _rescan_timer[0].cancel()
+    def go():
+        library.scan()
+        library.queue_classify()
+    _rescan_timer[0] = threading.Timer(4, go)
+    _rescan_timer[0].daemon = True
+    _rescan_timer[0].start()
 
 
 def _discovery_loop(sock):
@@ -2375,9 +2613,47 @@ sync_state = {"running": False, "done": 0, "total": 0, "copied": 0, "bytes": 0, 
               "error": "", "pcCount": None, "stop": False}
 
 
+def device_id():
+    if not settings.get("deviceId"):
+        settings["deviceId"] = secrets.token_urlsafe(18)
+        save_settings()
+    return settings["deviceId"]
+
+
+def device_name():
+    if settings.get("deviceName"):
+        return settings["deviceName"]
+    try:
+        model = subprocess.run(["getprop", "ro.product.model"], capture_output=True, text=True, timeout=3).stdout.strip()
+    except Exception:
+        model = ""
+    return model or "טלפון"
+
+
 def _pc_url(path, **params):
-    params["code"] = settings.get("pcCode", "")
+    params.update(code=settings.get("pcCode", ""), dev=device_id(), name=device_name()[:40])
     return "http://%s%s?%s" % (settings.get("pcAddr", ""), path, urllib.parse.urlencode(params))
+
+
+pair_state = {"status": "", "checked": 0}  # phone: what the PC said about this phone
+
+
+def pc_error(e):
+    """Phone: a refusal from the PC as a sentence for the user."""
+    reason = ""
+    try:
+        reason = json.loads(e.read().decode("utf-8")).get("error", "")
+    except Exception:
+        pass
+    if e.code != 403:
+        return "שגיאה %d" % e.code
+    pair_state.update(status=reason or "bad code", checked=int(time.time()))
+    return {
+        "pending": "ממתין לאישור: פתח את Rez במחשב ואשר את הטלפון הזה, ואז נסה שוב.",
+        "blocked": "המחשב לא אישר את הטלפון הזה.",
+        "nosend": "המחשב לא מקבל שירים מהטלפון הזה (אפשר לשנות בהגדרות של Rez במחשב).",
+        "update": "צריך לעדכן את Rez במחשב או בטלפון.",
+    }.get(reason, "קוד העדכון שגוי – הזן אותו שוב בהגדרות")
 
 
 def pc_library():
@@ -2389,8 +2665,9 @@ def pc_library():
     try:
         with urllib.request.urlopen(_pc_url("/niggun/library"), timeout=20) as r:
             songs = json.loads(r.read().decode("utf-8"))["songs"]
+        pair_state.update(status="ok", checked=int(time.time()))
     except urllib.error.HTTPError as e:
-        return {"ok": False, "error": "קוד העדכון שגוי – הזן אותו שוב בהגדרות" if e.code == 403 else "שגיאה %d" % e.code}
+        return {"ok": False, "error": pc_error(e)}
     except Exception:
         return {"ok": False, "error": "המחשב לא נמצא. ודא שהטלפון בוויי-פיי הביתי וש-Rez פתוח במחשב."}
     have = _phone_has()
@@ -2423,7 +2700,7 @@ def sync_from_pc(ids=None):
             with urllib.request.urlopen(_pc_url("/niggun/library"), timeout=20) as r:
                 pc_songs = json.loads(r.read().decode("utf-8"))["songs"]
         except urllib.error.HTTPError as e:
-            raise RuntimeError("קוד העדכון שגוי – הזן אותו שוב בהגדרות" if e.code == 403 else "שגיאה %d" % e.code)
+            raise RuntimeError(pc_error(e))
         st["pcCount"] = len(pc_songs)
         has = _phone_has()
         wanted = set(ids) if ids else None
@@ -2473,6 +2750,78 @@ def sync_from_pc(ids=None):
         library.scan()
         library.queue_classify()
         st.update(running=False, current="")
+
+
+send_state = {"running": False, "sent": 0, "error": "", "last": 0, "current": ""}
+
+
+def send_to_pc():
+    """Phone: copy songs downloaded on the phone to the PC – only to a PC that approved this phone
+    for receiving. Nothing is ever taken from the PC this way, and nothing is deleted."""
+    if send_state["running"] or not settings.get("sendToPc") or not settings.get("pcAddr") or not settings.get("pcCode"):
+        return
+    send_state.update(running=True, error="", current="")
+    try:
+        try:
+            with urllib.request.urlopen(_pc_url("/niggun/library"), timeout=8) as r:
+                pc_songs = json.loads(r.read().decode("utf-8"))["songs"]
+            pair_state.update(status="ok", checked=int(time.time()))
+        except urllib.error.HTTPError as e:
+            send_state["error"] = pc_error(e)
+            return
+        except Exception:
+            return  # not on the home network right now: try again later
+        try:
+            urllib.request.urlopen(_pc_url("/niggun/can-send"), timeout=8).read()
+        except urllib.error.HTTPError as e:
+            send_state["error"] = pc_error(e)
+            return
+        pc_vid = {s.get("videoId") for s in pc_songs if s.get("videoId")}
+        pc_key = {norm(s.get("artist", "")) + "|" + norm(s.get("title", "")) for s in pc_songs}
+        pc_file = {s["file"].lower() for s in pc_songs}
+        todo = [s for s in library.list() if s.get("kind") == "mp3" and not (
+            (s.get("videoId") and s["videoId"] in pc_vid) or (norm(s.get("artist", "")) + "|" + norm(s.get("title", ""))) in pc_key
+            or s["file"].lower() in pc_file)]
+        for s in todo:
+            send_state["current"] = s.get("title") or s["file"]
+            path = library.path(s)
+            if not os.path.isfile(path):
+                continue
+            with open(path, "rb") as f:
+                data = f.read()
+            req = urllib.request.Request(_pc_url("/niggun/upload", file=s["file"]), data=data, method="POST",
+                                         headers={"Content-Type": "application/octet-stream"})
+            try:
+                with urllib.request.urlopen(req, timeout=120) as r:
+                    r.read()
+            except urllib.error.HTTPError as e:
+                send_state["error"] = pc_error(e)
+                return
+            cover = os.path.join(library.data_dir, "covers", (s.get("videoId") or "") + ".jpg")
+            if s.get("videoId") and os.path.isfile(cover):
+                with open(cover, "rb") as f:
+                    creq = urllib.request.Request(_pc_url("/niggun/upload-cover", vid=s["videoId"]), data=f.read(), method="POST")
+                try:
+                    urllib.request.urlopen(creq, timeout=30).read()
+                except Exception:
+                    pass
+            send_state["sent"] += 1
+        send_state["last"] = int(time.time())
+    except Exception as e:
+        send_state["error"] = "השליחה למחשב נכשלה: %s" % e
+        log_error("send_to_pc: %s" % e)
+    finally:
+        send_state.update(running=False, current="")
+
+
+def send_loop():
+    time.sleep(60)
+    while True:
+        try:
+            send_to_pc()
+        except Exception:
+            pass
+        time.sleep(300)
 
 
 def trash_info():
@@ -2616,6 +2965,7 @@ def main():
     threading.Thread(target=engine_auto_loop, daemon=True).start()
     if not IS_WIN:
         threading.Thread(target=phone_update_watch, daemon=True).start()
+        threading.Thread(target=send_loop, daemon=True).start()
     library.open(settings["outDir"])
     library.queue_classify()
 

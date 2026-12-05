@@ -87,7 +87,7 @@ const S = {
   logOpen: false,
   sg: { data: null, sel: new Set(), decade: "all", min: 1, lastCount: -1, lastYears: -1 },
   lists: { favorites: [], playlists: [], plays: {}, fav: new Set(), version: -1 },
-  pl: { list: [], idx: -1, shuffle: localStorage.getItem("shuffle") === "1", repeat: localStorage.getItem("repeat") || "all" },
+  pl: { list: [], cur: null, next: [], history: [], shuffle: localStorage.getItem("shuffle") === "1", repeat: localStorage.getItem("repeat") || "all" },
 };
 const DECADE_ORDER = ["50s", "60s", "70s", "80s", "90s", "2000s", "2010s", "2020s"];
 const decadeLabel = (d) => (!d ? "שנה לא ידועה" : /^\d\ds$/.test(d) ? "שנות ה-" + d.slice(0, 2) : "שנות ה-" + d.slice(0, 4));
@@ -138,7 +138,7 @@ function setTab(t) {
   localStorage.setItem("tab", t);
   document.querySelectorAll("#tabs button").forEach((b) => b.classList.toggle("on", b.dataset.tab === t));
   document.querySelectorAll(".tab").forEach((s) => s.classList.toggle("on", s.id === "tab-" + t));
-  if (t === "suggest") loadSuggest();
+  if (t === "suggest") { loadSuggest(); loadArtistNew(); }
 }
 $("tabs").onclick = (e) => { const b = e.target.closest("button[data-tab]"); if (b) setTab(b.dataset.tab); };
 
@@ -161,6 +161,7 @@ async function poll() {
     renderClassify();
     renderSync(st);
     renderAppUpdate(st);
+    renderDevRequests(st);
     if (st.library.version !== S.libVersion) await loadLibrary();
     if (st.lists !== S.lists.version) await loadLists();
     if (S.tab === "suggest" && (st.suggest.running || st.suggest.count !== S.sg.lastCount || st.suggest.years !== S.sg.lastYears)) await loadSuggest();
@@ -235,6 +236,43 @@ function artistIndex() {
 }
 const artistByKey = (k) => (artistIndex(), S.artCache.byKey.get(k));
 
+// ---- smart mixes: playlists that make themselves, a new draw every day
+function seededShuffle(arr, seedText) {
+  let h = 2166136261;
+  for (const ch of seedText) h = Math.imul(h ^ ch.charCodeAt(0), 16777619);
+  const rnd = () => { h += 0x6d2b79f5; let t = h; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+  const a = arr.slice();
+  for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(rnd() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; }
+  return a;
+}
+const today = () => new Date().toISOString().slice(0, 10);
+function mixDefs() {
+  const songs = S.songs, plays = S.lists.plays || {}, favs = new Set(S.lists.favorites);
+  const day = today(), month = 30 * 86400000, now = Date.now();
+  const out = [];
+  if (songs.length >= 8) {
+    // daily mix: what you love and play most, plus a few you have not heard for a while
+    const loved = songs.filter((s) => favs.has(s.id) || (plays[s.id] && plays[s.id].count >= 2));
+    const rest = songs.filter((s) => !loved.includes(s));
+    const pick = seededShuffle(loved, day + "d").slice(0, 25).concat(seededShuffle(rest, day + "r").slice(0, 15));
+    out.push({ key: "mix:daily", label: "☀️ המיקס היומי", list: seededShuffle(pick, day + "m") });
+    const old = songs.filter((s) => !plays[s.id] || now - plays[s.id].last > month);
+    if (old.length >= 5) out.push({ key: "mix:forgotten", label: "🕰️ מזמן לא שמעת", list: seededShuffle(old, day + "f").slice(0, 40) });
+  }
+  const favList = songs.filter((s) => favs.has(s.id));
+  if (favList.length >= 5) out.push({ key: "mix:favs", label: "💜 מועדפים בערבוב", list: seededShuffle(favList, day + "v") });
+  const dec = {};
+  songs.forEach((s) => { if (s.decade) (dec[s.decade] = dec[s.decade] || []).push(s); });
+  DECADE_ORDER.filter((d) => (dec[d] || []).length >= 8).forEach((d) =>
+    out.push({ key: "mix:dec:" + d, label: "🎛️ מיקס " + decadeLabel(d).replace("שנות ה-", "שנות ה־"), list: seededShuffle(dec[d], day + d).slice(0, 40) }));
+  return out;
+}
+function mixByKey(k) {
+  if (!S.mixCache || S.mixCache.songs !== S.songs || S.mixCache.day !== today() || S.mixCache.lists !== S.lists) S.mixCache = { songs: S.songs, day: today(), lists: S.lists, defs: mixDefs() };
+  return S.mixCache.defs.find((m) => m.key === k);
+}
+const allMixes = () => (mixByKey(""), S.mixCache.defs);
+
 function filteredSongs(ignoreSearch = false) {
   let list = S.songs.slice();
   const f = S.filter;
@@ -246,6 +284,7 @@ function filteredSongs(ignoreSearch = false) {
   else if (f === "played") { list = list.filter((x) => plays[x.id]).sort((a, b) => plays[b.id].last - plays[a.id].last).slice(0, 50); special = true; }
   else if (f === "top") { list = list.filter((x) => plays[x.id]).sort((a, b) => plays[b.id].count - plays[a.id].count || plays[b.id].last - plays[a.id].last).slice(0, 50); special = true; }
   else if (f.startsWith("pl:")) { const pl = playlistById(f.slice(3)); list = pl ? pl.songs.map((id) => byId[id]).filter(Boolean) : []; special = true; }
+  else if (f.startsWith("mix:")) { const m = mixByKey(f); list = m ? m.list.slice() : []; special = true; }
   else if (f.startsWith("artist:")) {
     const a = artistByKey(f.slice(7));
     list = a ? a.songs.slice().sort((x, y) => (x.year || 9999) - (y.year || 9999) || x.title.localeCompare(y.title, "he")) : [];
@@ -285,13 +324,16 @@ function renderLibSide() {
   const have = new Set(songs.map((x) => x.id));
   $("cntFav").textContent = S.lists.favorites.filter((id) => have.has(id)).length || "";
   $("cntArtists").textContent = artistIndex().length || "";
+  const mixes = allMixes();
+  $("mixList").innerHTML = mixes.length ? mixes.map((m) => sideItem(m.key, "spark", m.label.replace(/^\S+\s/, ""), m.list.length)).join("")
+    : '<div class="muted" style="font-size:12px;padding:2px 10px">יופיעו כשיהיו לפחות 8 שירים</div>';
   const playedN = Object.keys(plays).filter((id) => have.has(id)).length;
   $("cntPlayed").textContent = playedN ? Math.min(50, playedN) : "";
   $("cntTop").textContent = playedN ? Math.min(50, playedN) : "";
   $("plList").innerHTML = S.lists.playlists.length
     ? S.lists.playlists.map((p) => sideItem("pl:" + p.id, "list", p.name, p.songs.filter((id) => have.has(id)).length)).join("")
     : '<div class="muted" style="font-size:12px;padding:2px 10px">עוד אין פלייליסטים</div>';
-  const chips = [["all", "הכל"], ["fav", "❤️ מועדפים"], ["artists", "🎤 אמנים"]]
+  const chips = [["all", "הכל"], ["fav", "❤️ מועדפים"], ["artists", "🎤 אמנים"]].concat(mixes.map((m) => [m.key, m.label]))
     .concat(S.lists.playlists.map((p) => ["pl:" + p.id, "🎶 " + p.name]))
     .concat([["recent", "חדשים"], ["played", "🕘 לאחרונה"], ["top", "🔥 הכי מושמעים"]])
     .concat(decs.map((d) => ["decade:" + d, decadeLabel(d).replace("שנות ה-", "")]))
@@ -324,6 +366,46 @@ document.querySelector(".lib-side").addEventListener("click", (e) => {
   markSide();
   renderLib();
   scrollLibTop();
+});
+
+/* ---- PC: phones asking to connect – nothing is shared until the owner approves */
+function renderDevRequests(st) {
+  const box = $("devReq");
+  const pend = st.platform === "windows" ? ((st.updates || {}).devices || []).filter((d) => d.status === "pending") : [];
+  const d = pend[0];
+  const key = d ? d.id : "";
+  box.classList.toggle("show", !!d);
+  if (box.dataset.k === key) return;
+  box.dataset.k = key;
+  if (!d) { box.innerHTML = ""; return; }
+  box.innerHTML = `<div class="dev-req-t">📱 <b>${esc(d.name)}</b> מבקש להתחבר לספרייה שלך</div>
+    <div class="muted dev-req-s">אם תאשר, הטלפון הזה יוכל לבחור ולהעתיק שירים מהספרייה במחשב. אם זה לא טלפון שאתה מכיר – דחה.</div>
+    <label class="dev-req-c"><input type="checkbox" id="devSend"> וגם לקבל למחשב שירים שיורדו בטלפון הזה <span class="muted">(מומלץ רק לטלפון שלך)</span></label>
+    <div class="dev-req-b"><button class="btn primary" id="devOk">אשר</button><button class="btn" id="devNo">דחה</button></div>`;
+  $("devOk").onclick = async () => { await api("/api/devices/set", { id: d.id, status: "ok", send: $("devSend").checked }); toast(`${d.name} אושר`, "ok"); poll0(); };
+  $("devNo").onclick = async () => { await api("/api/devices/set", { id: d.id, status: "blocked" }); toast(`${d.name} נחסם`); poll0(); };
+}
+function devicesSection(st) {
+  const list = (st.updates || {}).devices || [];
+  if (!list.length) return "";
+  const label = { ok: "מאושר", pending: "ממתין לאישור", blocked: "חסום" };
+  return `<div class="d-sec">טלפונים מחוברים</div>
+    <div class="dev-list">${list.map((d) => `<div class="dev-row">
+      <div class="dev-info"><b>📱 ${esc(d.name)}</b><small class="${d.status === "ok" ? "ok" : d.status === "blocked" ? "bad" : "warn"}">${label[d.status] || d.status}${d.status === "ok" && d.send ? " · שולח שירים למחשב" : ""}</small></div>
+      ${d.status === "ok"
+        ? `<label class="dev-send"><input type="checkbox" data-devsend="${esc(d.id)}" ${d.send ? "checked" : ""}> מקבל ממנו שירים</label>
+           <button class="btn sm" data-devst="${esc(d.id)}" data-v="blocked">חסום</button>`
+        : `<button class="btn sm primary" data-devst="${esc(d.id)}" data-v="ok">אשר</button>`}
+      <button class="ib" data-devdel="${esc(d.id)}" title="הסר מהרשימה">${ic("x", 16)}</button></div>`).join("")}</div>`;
+}
+document.addEventListener("click", async (e) => {
+  const st = e.target.closest("[data-devst]"), del = e.target.closest("[data-devdel]");
+  if (st) { await api("/api/devices/set", { id: st.dataset.devst, status: st.dataset.v }); await poll0(); openSettings(); }
+  if (del) { await api("/api/devices/set", { id: del.dataset.devdel, remove: true }); await poll0(); openSettings(); }
+});
+document.addEventListener("change", async (e) => {
+  const c = e.target.closest("[data-devsend]");
+  if (c) { await api("/api/devices/set", { id: c.dataset.devsend, send: c.checked }); poll0(); }
 });
 
 function renderAppUpdate(st) {
@@ -532,6 +614,8 @@ function scrollLibTop() {
 function songMenu(s, x, y) {
   openMenu([
     { icon: "play", label: "נגן", run: () => playList([s], 0) },
+    { icon: "next", label: "נגן הבא", run: () => playNext(s) },
+    { icon: "list", label: "הוסף לתור", run: () => addToQueue(s) },
     { icon: isFav(s) ? "heartFill" : "heart", label: isFav(s) ? "הסר מהמועדפים" : "הוסף למועדפים", run: () => toggleFav(s) },
     { icon: "plus", label: "הוסף לפלייליסט…", run: () => openAddToPlaylist(s) },
     ...(S.filter.startsWith("pl:") ? [{ icon: "x", label: "הסר מהפלייליסט", run: () => plUpdate(S.filter.slice(3), "remove", { ids: [s.id] }) }] : []),
@@ -613,14 +697,37 @@ $("btnOpenView").onclick = () => {
 /* ============================================================ PLAYER */
 const audio = $("audio");
 function savePl() { localStorage.setItem("shuffle", S.pl.shuffle ? "1" : "0"); localStorage.setItem("repeat", S.pl.repeat); renderPlayerBtns(); }
-function currentSong() { const id = S.pl.list[S.pl.idx]; return id ? S.songs.find((s) => s.id === id) : null; }
+function currentSong() { const id = S.pl.cur; return id ? S.songs.find((s) => s.id === id) : null; }
+// The play order is a real list: S.pl.next holds what comes after the current song ({id, q}: q = the user queued it).
+// In shuffle mode the order is drawn once, so "up next" can be shown and edited.
+const shuffled = (a) => { a = a.slice(); for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
+function contextNext() {
+  const L = S.pl.list;
+  if (S.pl.shuffle) return shuffled(L.filter((id) => id !== S.pl.cur)).map((id) => ({ id }));
+  const i = L.indexOf(S.pl.anchor || S.pl.cur);
+  return L.slice(i + 1).map((id) => ({ id }));
+}
+function rebuildNext() { // keep what the user queued, redo the rest (shuffle switched on/off)
+  S.pl.next = (S.pl.next || []).filter((x) => x.q).concat(contextNext());
+}
 function playList(list, idx, ctx) {
   S.pl.ctx = ctx || ($("libTitle").textContent + (S.search.trim() ? " · חיפוש: " + S.search.trim() : ""));
   S.pl.list = list.map((s) => s.id);
-  S.pl.idx = idx;
+  S.pl.cur = S.pl.anchor = S.pl.list[idx];
+  S.pl.next = contextNext();
   S.pl.history = [];
   loadCurrent();
 }
+function playNext(s) { if (!S.pl.cur) return playList([s], 0); S.pl.next.unshift({ id: s.id, q: true }); queueChanged(); toast(`"${s.title}" יתנגן אחרי השיר הזה`, "ok"); }
+function addToQueue(s) {
+  if (!S.pl.cur) return playList([s], 0);
+  let i = 0;
+  while (i < S.pl.next.length && S.pl.next[i].q) i++;
+  S.pl.next.splice(i, 0, { id: s.id, q: true });
+  queueChanged();
+  toast(`"${s.title}" נוסף לתור`, "ok");
+}
+function queueChanged() { if (npOpen()) renderNP(); if ($("unList")) renderQueue(); }
 let playTimer = null, playCounted = null;
 audio.addEventListener("playing", () => {
   const s = currentSong();
@@ -632,6 +739,7 @@ audio.addEventListener("playing", () => {
   }, 20000);
 });
 function loadCurrent() {
+  if (xf.on && !xf.starting) endFade();
   playCounted = null;
   const s = currentSong();
   if (!s) return;
@@ -645,23 +753,28 @@ function togglePlay() {
   audio.paused ? audio.play() : audio.pause();
 }
 function next(auto = false) {
-  const n = S.pl.list.length;
-  if (!n) return;
+  if (!S.pl.cur) return;
   if (auto && S.pl.repeat === "one") { audio.currentTime = 0; audio.play(); return; }
-  (S.pl.history = S.pl.history || []).push(S.pl.idx);
-  if (S.pl.shuffle && n > 1) {
-    let i;
-    do { i = Math.floor(Math.random() * n); } while (i === S.pl.idx);
-    S.pl.idx = i;
-  } else if (S.pl.idx + 1 < n) S.pl.idx++;
-  else if (S.pl.repeat === "all" || !auto) S.pl.idx = 0;
-  else { renderPlayer(); return; }
+  if (!S.pl.next.length) {
+    if (S.pl.repeat !== "all" && auto) { renderPlayer(); return; }
+    S.pl.next = (S.pl.shuffle ? shuffled(S.pl.list) : S.pl.list.slice()).map((id) => ({ id }));
+    if (!S.pl.next.length) return;
+  }
+  (S.pl.history = S.pl.history || []).push(S.pl.cur);
+  const it = S.pl.next.shift();
+  S.pl.cur = it.id;
+  if (!it.q) S.pl.anchor = it.id;
   loadCurrent();
 }
 function prev() {
-  if (audio.currentTime > 3) { audio.currentTime = 0; return; }
-  if (S.pl.history && S.pl.history.length) S.pl.idx = S.pl.history.pop();
-  else S.pl.idx = (S.pl.idx - 1 + S.pl.list.length) % Math.max(1, S.pl.list.length);
+  if (audio.currentTime > 3 || !S.pl.cur) { audio.currentTime = 0; return; }
+  let id = S.pl.history && S.pl.history.pop();
+  if (!id) { // nothing played before: the previous song of the list
+    const L = S.pl.list, i = L.indexOf(S.pl.cur);
+    id = L[(i - 1 + L.length) % Math.max(1, L.length)];
+  }
+  S.pl.next.unshift({ id: S.pl.cur });
+  S.pl.cur = id;
   loadCurrent();
 }
 const fmt = (t) => (isFinite(t) && t > 0 ? Math.floor(t / 60) + ":" + String(Math.floor(t % 60)).padStart(2, "0") : "0:00");
@@ -740,7 +853,7 @@ function renderPlayerBtns() {
 $("plPlay").onclick = togglePlay;
 $("plNext").onclick = () => next(false);
 $("plPrev").onclick = prev;
-$("plShuffle").onclick = () => { S.pl.shuffle = !S.pl.shuffle; savePl(); };
+$("plShuffle").onclick = () => { S.pl.shuffle = !S.pl.shuffle; savePl(); rebuildNext(); queueChanged(); };
 $("plRepeat").onclick = () => { S.pl.repeat = { off: "all", all: "one", one: "off" }[S.pl.repeat]; savePl(); toast($("plRepeat").title); };
 audio.addEventListener("play", () => { renderPlayer(); updatePlayingMarks(); });
 audio.addEventListener("pause", () => { renderPlayer(); updatePlayingMarks(); });
@@ -814,6 +927,7 @@ function filterTitle(f) {
   if (f.startsWith("pl:")) return (playlistById(f.slice(3)) || { name: "פלייליסט" }).name;
   if (f.startsWith("decade:")) return decadeLabel(f.slice(7));
   if (f === "artists") return "🎤 אמנים";
+  if (f.startsWith("mix:")) return (mixByKey(f) || { label: "מיקס" }).label;
   if (f.startsWith("artist:")) return "🎤 " + ((artistByKey(f.slice(7)) || {}).name || "אמן");
   return f.slice(6);
 }
@@ -1208,6 +1322,175 @@ function renderPc() {
   };
 }
 
+/* ============================================================ CAR MODE */
+// Huge buttons and text for the car (or for anyone who wants it simple). Swipe left / right to change songs.
+const carOpen = () => $("car").classList.contains("open");
+let carLock = null;
+function openCar() {
+  if (!currentSong()) { const l = filteredSongs(); if (l.length) playList(l, 0); }
+  $("car").classList.add("open");
+  renderCar();
+  try { navigator.wakeLock && navigator.wakeLock.request("screen").then((l) => (carLock = l)).catch(() => {}); } catch {}
+}
+function closeCar() {
+  $("car").classList.remove("open");
+  try { carLock && carLock.release(); } catch {}
+  carLock = null;
+}
+function renderCar() {
+  if (!carOpen()) return;
+  const s = currentSong();
+  $("carTitle").textContent = s ? s.title : "בחר שיר";
+  $("carArtist").textContent = s ? s.artist || "" : "";
+  const cover = s ? "/cover/" + encodeURIComponent(s.id) : "";
+  const img = $("carArt");
+  if (img.getAttribute("src") !== cover) { img.dataset.fb = ""; img.dataset.vid = s?.videoId || ""; img.style.visibility = ""; img.setAttribute("src", cover); }
+  setIcon($("carPlay"), audio.paused ? "play" : "pause");
+  $("carClock").textContent = new Date().toLocaleTimeString("he-IL", { hour: "2-digit", minute: "2-digit" });
+}
+$("npCar").onclick = () => { closeNP(); openCar(); };
+$("carX").onclick = closeCar;
+$("carPlay").onclick = togglePlay;
+$("carNext").onclick = () => next(false);
+$("carPrev").onclick = prev;
+["play", "pause", "loadstart"].forEach((ev) => audio.addEventListener(ev, renderCar));
+audio.addEventListener("timeupdate", () => { if (carOpen()) $("carFill").style.width = (audio.duration ? (audio.currentTime * 100) / audio.duration : 0) + "%"; });
+setInterval(() => { if (carOpen()) renderCar(); }, 30000);
+(() => {
+  let x0 = null;
+  $("carMid").addEventListener("pointerdown", (e) => (x0 = e.clientX));
+  $("carMid").addEventListener("pointerup", (e) => {
+    if (x0 === null) return;
+    const dx = e.clientX - x0;
+    x0 = null;
+    if (Math.abs(dx) > 60) (dx < 0 ? next(false) : prev()); // right-to-left screen: swipe left = next
+    else togglePlay();
+  });
+})();
+
+/* ============================================================ CROSSFADE */
+// The last seconds of a song fade out on a second player while the next song fades in.
+const fadeAudio = new Audio();
+const xfadeSecs = () => +(localStorage.getItem("xfade") || 0);
+const xf = { on: false, starting: false, vol: 1, timer: null };
+audio.addEventListener("timeupdate", () => {
+  const X = xfadeSecs();
+  if (!X || xf.on || audio.paused || document.hidden || !isFinite(audio.duration) || audio.duration < X * 3) return;
+  if (S.pl.repeat === "one" || audio.duration - audio.currentTime > X) return;
+  if (!S.pl.next.length && S.pl.repeat !== "all") return;
+  xf.on = true;
+  xf.vol = audio.volume;
+  fadeAudio.src = audio.src;
+  fadeAudio.currentTime = audio.currentTime;
+  fadeAudio.volume = xf.vol;
+  fadeAudio.play().catch(() => {});
+  audio.volume = 0;
+  xf.starting = true;
+  next(true);
+  xf.starting = false;
+  const t0 = (xf.t0 = Date.now());
+  xf.timer = setInterval(() => {
+    const k = Math.min(1, (Date.now() - t0) / (X * 1000));
+    fadeAudio.volume = xf.vol * (1 - k);
+    audio.volume = xf.vol * k;
+    if (k >= 1) endFade();
+  }, 60);
+});
+function endFade() {
+  clearInterval(xf.timer);
+  fadeAudio.pause();
+  fadeAudio.removeAttribute("src");
+  if (xf.on) audio.volume = xf.vol;
+  xf.on = false;
+}
+// the user paused during the fade (switching songs itself may report a pause right at the start)
+audio.addEventListener("pause", () => { if (xf.on && audio.paused && Date.now() - xf.t0 > 800) endFade(); });
+
+/* ============================================================ UP NEXT (queue) */
+function openQueue() {
+  openDialog(`<div class="d-head"><h2>הבא בתור</h2><button class="ib" id="unX">${ic("x")}</button></div>
+    <div class="un-now" id="unNow"></div><div class="un-list" id="unList"></div>`);
+  $("dialog").classList.add("big");
+  $("unX").onclick = closeDialog;
+  renderQueue();
+}
+function renderQueue() {
+  const box = $("unList");
+  if (!box) return;
+  const byId = Object.fromEntries(S.songs.map((x) => [x.id, x]));
+  const cur = currentSong();
+  $("unNow").innerHTML = cur ? `<div class="muted" style="font-size:12px">מתנגן עכשיו · מתוך ${esc(S.pl.ctx || "הספרייה שלי")}</div>
+    <div class="un-row now">${coverImg(cur)}<div class="info"><div class="t">${esc(cur.title)}</div><div class="s">${esc(cur.artist || "")}</div></div></div>` : "";
+  const items = (S.pl.next || []).slice(0, 150);
+  const queued = items.filter((x) => x.q).length;
+  box.innerHTML = !items.length ? '<div class="muted" style="padding:14px 4px">אין שירים בהמשך הרשימה.</div>'
+    : `<div class="un-head"><span class="muted">${S.pl.shuffle ? "בסדר אקראי · " : ""}${S.pl.next.length} שירים בהמשך</span>
+        ${queued ? `<button class="btn sm" id="unClear">נקה את מה שהוספתי (${queued})</button>` : ""}</div>`
+      + items.map((it, i) => { const s = byId[it.id]; return s ? `<div class="un-row ${it.q ? "queued" : ""}" data-i="${i}">
+        <span class="un-grip" title="גרור כדי לשנות את הסדר">⋮⋮</span>${coverImg(s)}
+        <div class="info"><div class="t">${esc(s.title)}${it.q ? ' <span class="badge dec">בתור</span>' : ""}</div><div class="s">${esc(s.artist || "")}</div></div>
+        <button class="ib" data-qplay="${i}" title="נגן עכשיו">${ic("play", 16)}</button>
+        <button class="ib" data-qdel="${i}" title="הסר">${ic("x", 16)}</button></div>` : ""; }).join("");
+  if ($("unClear")) $("unClear").onclick = () => { S.pl.next = S.pl.next.filter((x) => !x.q); queueChanged(); };
+}
+document.addEventListener("click", (e) => {
+  const del = e.target.closest("[data-qdel]"), pl = e.target.closest("[data-qplay]");
+  if (del) { S.pl.next.splice(+del.dataset.qdel, 1); queueChanged(); }
+  if (pl) { // jump to that song; the songs before it are skipped
+    const i = +pl.dataset.qplay;
+    (S.pl.history = S.pl.history || []).push(S.pl.cur);
+    const it = S.pl.next[i];
+    S.pl.next.splice(0, i + 1);
+    S.pl.cur = it.id;
+    if (!it.q) S.pl.anchor = it.id;
+    loadCurrent();
+    queueChanged();
+  }
+});
+// drag a row by its grip to change the order
+(() => {
+  let drag = null;
+  document.addEventListener("pointerdown", (e) => {
+    const g = e.target.closest(".un-grip");
+    if (!g) return;
+    const row = g.closest(".un-row");
+    e.preventDefault();
+    g.setPointerCapture(e.pointerId);
+    drag = { row, from: +row.dataset.i, y0: e.clientY, h: row.offsetHeight, to: +row.dataset.i };
+    row.classList.add("drag");
+  });
+  document.addEventListener("pointermove", (e) => {
+    if (!drag) return;
+    const dy = e.clientY - drag.y0;
+    drag.row.style.transform = `translateY(${dy}px)`;
+    const n = Math.min(S.pl.next.length, 150) - 1;
+    drag.to = Math.max(0, Math.min(n, drag.from + Math.round(dy / drag.h)));
+    document.querySelectorAll("#unList .un-row").forEach((r) => {
+      const i = +r.dataset.i;
+      if (r === drag.row) return;
+      const shift = drag.to > drag.from && i > drag.from && i <= drag.to ? -drag.h : drag.to < drag.from && i < drag.from && i >= drag.to ? drag.h : 0;
+      r.style.transform = shift ? `translateY(${shift}px)` : "";
+    });
+    // keep the list scrolling while dragging near its edges
+    const box = $("unList"), r = box.getBoundingClientRect();
+    if (e.clientY < r.top + 30) box.scrollTop -= 8; else if (e.clientY > r.bottom - 30) box.scrollTop += 8;
+  });
+  const end = () => {
+    if (!drag) return;
+    const { from, to } = drag;
+    drag = null;
+    if (from !== to) {
+      const [it] = S.pl.next.splice(from, 1);
+      it.q = it.q || to < S.pl.next.filter((x) => x.q).length; // moved in among queued songs
+      S.pl.next.splice(to, 0, it);
+    }
+    renderQueue();
+    if (npOpen()) renderNP();
+  };
+  document.addEventListener("pointerup", end);
+  document.addEventListener("pointercancel", end);
+})();
+
 /* ============================================================ NOW PLAYING (full screen) */
 const npOpen = () => $("np").classList.contains("open");
 function openNP() {
@@ -1217,10 +1500,8 @@ function openNP() {
 }
 function closeNP() { $("np").classList.remove("open"); }
 function upNextSong() {
-  const n = S.pl.list.length;
-  if (S.pl.shuffle || n < 2) return null;
-  const i = S.pl.idx + 1 < n ? S.pl.idx + 1 : S.pl.repeat === "all" ? 0 : -1;
-  return i >= 0 ? S.songs.find((x) => x.id === S.pl.list[i]) : null;
+  const it = (S.pl.next || [])[0] || (S.pl.repeat === "all" && S.pl.list.length > 1 ? { id: S.pl.list[0] } : null);
+  return it ? S.songs.find((x) => x.id === it.id) : null;
 }
 function renderNP() {
   const s = currentSong();
@@ -1245,15 +1526,17 @@ function renderNP() {
   $("npShuffle").classList.toggle("on", S.pl.shuffle);
   $("npRepeat").classList.toggle("on", S.pl.repeat !== "off");
   const nx = upNextSong();
-  $("npUpNext").innerHTML = S.pl.shuffle ? "ערבוב פעיל – השיר הבא ייבחר באקראי"
-    : nx ? `הבא בתור: <b>${esc(nx.title)}</b>${nx.artist ? " · " + esc(nx.artist) : ""}` : "זה השיר האחרון ברשימה";
+  $("npUpNext").innerHTML = (nx ? `הבא בתור: <b>${esc(nx.title)}</b>${nx.artist ? " · " + esc(nx.artist) : ""}` : "זה השיר האחרון ברשימה")
+    + ` <span class="np-qlink">· הצג את התור</span>`;
   updateSeek();
 }
 $("npClose").onclick = closeNP;
+$("npUpNext").onclick = () => openQueue();
+$("plQueue").onclick = () => openQueue();
 $("npPlay").onclick = togglePlay;
 $("npNext").onclick = () => next(false);
 $("npPrev").onclick = prev;
-$("npShuffle").onclick = () => { S.pl.shuffle = !S.pl.shuffle; savePl(); renderNP(); };
+$("npShuffle").onclick = () => { S.pl.shuffle = !S.pl.shuffle; savePl(); rebuildNext(); renderNP(); };
 $("npRepeat").onclick = () => { S.pl.repeat = { off: "all", all: "one", one: "off" }[S.pl.repeat]; savePl(); renderNP(); toast($("plRepeat").title); };
 $("npMore").onclick = (e) => { const s = currentSong(); if (s) { const r = e.currentTarget.getBoundingClientRect(); songMenu(s, r.right, r.bottom + 4); } };
 // tap the player bar (not its buttons) to open the full-screen player
@@ -1597,6 +1880,62 @@ $("btnSuggest").onclick = async () => {
   S.sg.min = 1;
   loadSuggest();
 };
+/* ---- new songs from the artists in the library (last 12 months) */
+const AN = { d: null, added: new Set(), timer: null };
+async function loadArtistNew() {
+  const d = await api("/api/artist-new").catch(() => null);
+  if (!d) return;
+  AN.d = d;
+  renderArtistNew();
+  clearTimeout(AN.timer);
+  if (d.running && S.tab === "suggest") AN.timer = setTimeout(loadArtistNew, 2500);
+}
+const anLeft = () => (AN.d ? AN.d.results.filter((r) => !r.have && !AN.added.has(r.id)) : []);
+function renderArtistNew() {
+  const d = AN.d, box = $("anBox");
+  if (!d || (!d.results.length && !d.running && !d.ts)) { box.innerHTML = ""; return; }
+  const list = d.results.filter((r) => !r.have);
+  const left = anLeft().length;
+  const when = d.ts ? new Date(d.ts * 1000).toLocaleDateString("he-IL", { day: "numeric", month: "short" }) : "";
+  const month = (r) => (r.released ? new Date(r.released).toLocaleDateString("he-IL", { month: "short", year: "numeric" }) : "");
+  box.innerHTML = `<div class="an-head"><b>🆕 חדש מהאמנים שלך</b>
+      <span class="muted">${d.running ? `בודק את האמנים שלך… ${d.done}/${d.total}` : `שירים שיצאו בשנה האחרונה · נבדק ${when}`}</span>
+      <span class="grow"></span>
+      ${left > 1 ? `<button class="btn sm" id="anAll">${ic("download", 14)}הורד את כולם (${left})</button>` : ""}
+      ${!d.running ? `<button class="link" id="anRefresh">בדוק שוב</button>` : ""}</div>
+    ${list.length ? `<div class="an-row">${list.map((r) => `<div class="an-card">
+        <button class="find-art an-art" data-anprev="${r.id}" title="האזנה לקטע">${r.art ? `<img src="${esc(r.art)}" alt="" loading="lazy">` : ""}
+          <span class="find-play">${ic(F.prevId === r.id && !F.prev.paused ? "pause" : "play", 18)}</span></button>
+        <div class="t" title="${esc(r.title)}">${esc(r.title)}</div><div class="s">${esc(r.artist)} · ${month(r)}</div>
+        ${AN.added.has(r.id) ? `<span class="badge dec">${ic("check", 13)} נוסף</span>`
+          : `<button class="btn sm primary" data-anadd="${r.id}">${ic("download", 14)}הורד</button>`}</div>`).join("")}</div>`
+      : `<div class="muted an-empty">${d.running ? "" : "לא מצאתי שירים חדשים מהשנה האחרונה של האמנים שיש לך – או שכבר יש לך את כולם 🎉"}</div>`}`;
+}
+$("anBox").addEventListener("click", async (e) => {
+  const d = AN.d;
+  if (!d) return;
+  if (e.target.closest("#anRefresh")) { await api("/api/artist-new/refresh", {}); AN.d.running = true; renderArtistNew(); setTimeout(loadArtistNew, 1500); return; }
+  const pv = e.target.closest("[data-anprev]"), add = e.target.closest("[data-anadd]"), all = e.target.closest("#anAll");
+  if (pv) {
+    const r = d.results.find((x) => String(x.id) === pv.dataset.anprev);
+    if (!r || !r.preview) return toast("אין קטע להאזנה לשיר הזה");
+    if (F.prevId === r.id && !F.prev.paused) F.prev.pause();
+    else { if (!audio.paused) audio.pause(); F.prev.src = r.preview; F.prevId = r.id; F.prev.play().catch(() => {}); }
+    renderArtistNew();
+    return;
+  }
+  const list = all ? anLeft() : add ? d.results.filter((x) => String(x.id) === add.dataset.anadd) : [];
+  if (!list.length) return;
+  if (all && !(await confirmBox("הורדת כל השירים החדשים", `${list.length} שירים יתווספו לרשימת ההורדות.`, `הורד ${list.length} שירים`))) return;
+  await api("/api/queue/add", { entries: list.map(findEntry) });
+  list.forEach((r) => AN.added.add(r.id));
+  renderArtistNew();
+  if (!S.st || !S.st.running) await api("/api/queue/start", {});
+  toast(list.length === 1 ? `"${list[0].title}" נוסף ומתחיל לרדת` : `${list.length} שירים נוספו ומתחילים לרדת`, "ok");
+  poll0();
+});
+F.prev.addEventListener("pause", () => { if (S.tab === "suggest") renderArtistNew(); });
+
 async function loadSuggest() {
   const d = await api("/api/suggest");
   S.sg.data = d;
@@ -1613,6 +1952,7 @@ function renderSuggest() {
   const d = S.sg.data;
   const st = d?.state || {};
   $("btnSuggest").disabled = !!st.running;
+  $("sgFoot").style.display = d && d.results.length ? "" : "none"; // the selection bar only when there is something to select
   let status = "";
   if (st.running && st.phase === "mixes") {
     status = `סורק מיקסים של ${esc(st.label)}… ${st.done}/${st.total} · נמצאו ${d.results.length} הצעות<div class="bar"><div style="width:${(st.done / Math.max(1, st.total)) * 100}%"></div></div>`;
@@ -1699,6 +2039,11 @@ function openSettings() {
       <b>${e.busy === "update" ? "⏳ מתעדכן…" : !e.version ? "⚠️ המנוע לא נמצא" : engineOutdated(e) ? "🔄 יש גרסה חדשה – תותקן אוטומטית" : "✅ המנוע מעודכן"}</b>
       <div class="muted" style="font-size:12.5px;line-height:1.6">רכיב חיצוני (yt-dlp) שמתעדכן לבד ברקע בכל פעם שיוטיוב משתנה. גרסה ${esc(e.version || "—")}${st.hasNode ? " · איכות מלאה" : ""}</div></div>
       ${engineOutdated(e) && !e.busy ? `<button class="btn" id="setUpd" ${st.running ? "disabled" : ""}><span data-i="retry"></span>עדכן עכשיו</button>` : ""}</div>
+    <div class="d-sec">ניגון</div>
+    <div class="muted" style="font-size:12.5px;margin:0 0 6px">מעבר חלק בין שירים – סוף השיר נבלע בתחילת השיר הבא</div>
+    <div class="theme-seg" id="xfSeg">
+      ${[[0, "כבוי"], [3, "3 שניות"], [6, "6 שניות"], [10, "10 שניות"]].map(([v, l]) => `<button data-x="${v}" class="${xfadeSecs() === v ? "on" : ""}">${l}</button>`).join("")}
+    </div>
     <div class="d-sec">תצוגה</div>
     <div class="theme-seg" id="themeSeg">
       <button data-theme="system">${ic("settings", 16)}לפי המכשיר</button>
@@ -1727,6 +2072,12 @@ function openSettings() {
     markTheme();
   };
   markTheme();
+  $("xfSeg").onclick = (e) => {
+    const b = e.target.closest("button[data-x]");
+    if (!b) return;
+    localStorage.setItem("xfade", b.dataset.x);
+    $("xfSeg").querySelectorAll("button").forEach((x) => x.classList.toggle("on", x === b));
+  };
   if ($("bigSeg")) {
     const markBig = () => $("bigSeg").querySelectorAll("button").forEach((b) => b.classList.toggle("on", b.dataset.big === bigPref()));
     $("bigSeg").onclick = (e) => {
@@ -1751,7 +2102,8 @@ function updatesSection(st) {
       ${u.on ? `<div class="card" style="margin:6px 0 0;padding:12px 14px;background:#f6f3ff;border-color:#e2dbff">
         <div style="font-size:13px">קוד לטלפון: <b style="font-size:20px;letter-spacing:3px;direction:ltr;display:inline-block">${esc(u.code)}</b></div>
         <div class="muted" style="font-size:12px;margin-top:4px">כתובת המחשב: <span dir="ltr">${esc((u.ips || [])[0] || "?")}</span> · אם Windows שואל, אשר גישה לרשת פרטית.</div></div>`
-        : u.error ? `<p class="muted" style="color:var(--bad)">${esc(u.error)}</p>` : ""}`;
+        : u.error ? `<p class="muted" style="color:var(--bad)">${esc(u.error)}</p>` : ""}
+      ${devicesSection(st)}`;
   }
   const apk = apkVersion();
   return `<div class="d-sec">עדכונים</div>
@@ -1762,6 +2114,15 @@ function updatesSection(st) {
     <div id="updResult" class="muted" style="font-size:13px;margin-top:10px;line-height:1.6"></div>
     <div class="d-sec">שירים מהמחשב</div>
     <p class="muted" style="font-size:12.5px;line-height:1.6;margin:0 0 10px">מעתיק לטלפון, דרך הוויי-פיי הביתי, כל שיר שיש בספרייה במחשב ועדיין אין כאן – עם השם, השנה, הז'אנר והעטיפה.</p>
+    ${u.hasCode ? `<div class="pair-st ${u.pair === "ok" ? "ok" : u.pair === "pending" ? "warn" : u.pair ? "bad" : ""}">${
+        u.pair === "ok" ? "✅ הטלפון מחובר למחשב" : u.pair === "pending" ? "⏳ ממתין לאישור – פתח את Rez במחשב ואשר את הטלפון הזה"
+        : u.pair === "blocked" ? "⛔ המחשב לא אישר את הטלפון הזה" : u.pair === "update" ? "צריך לעדכן את Rez במחשב" : ""}</div>` : ""}
+    <label class="field-label">שם הטלפון (כך הוא יופיע במחשב)</label>
+    <input type="text" id="devName" value="${esc(u.deviceName || "")}" maxlength="40" style="margin-bottom:10px">
+    <label class="sw"><input type="checkbox" data-k="sendToPc" ${st.settings.sendToPc ? "checked" : ""}><span class="tr"></span>
+      <span><b>שלח למחשב שירים שהורדתי בטלפון</b><small>בוויי-פיי הביתי, רק אם המחשב אישר לקבל מהטלפון הזה. ${
+        u.send && u.send.running ? "שולח עכשיו: " + esc(u.send.current || "…") : u.send && u.send.error ? `<span style="color:var(--bad)">${esc(u.send.error)}</span>`
+        : u.send && u.send.sent ? `נשלחו ${u.send.sent} שירים` : ""}</small></span></label>
     ${u.hasCode ? "" : `<label class="field-label">קוד מהמחשב (מופיע בהגדרות של Rez במחשב)</label><input type="text" id="updCode" inputmode="numeric" placeholder="6 ספרות" style="direction:ltr;text-align:center;letter-spacing:4px;margin-bottom:10px">`}
     <div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn primary" id="pcBrowseBtn"><span data-i="library"></span>בחר שירים מהמחשב</button>
       <button class="btn" id="syncBtn"><span data-i="download"></span>העתק את כל החסרים</button></div>
@@ -1784,6 +2145,7 @@ function bindUpdates(st) {
     setTab("library");
     toast("מתחיל להעתיק שירים מהמחשב…");
   };
+  if ($("devName")) $("devName").onchange = (e) => api("/api/settings", { deviceName: e.target.value.trim().slice(0, 40) });
   $("trashBtn").onclick = async () => {
     const t = st.updates.trash;
     if (!(await confirmBox("ריקון הפח", `${t.count} שירים (${mb(t.size)}) יימחקו לצמיתות מהטלפון. אי אפשר לשחזר אותם אחרי זה.`, "מחק לצמיתות", true))) return;
@@ -1839,6 +2201,7 @@ window.niggunShared = async (text) => {
 };
 // Android back button: close what is open first, then go back to the library
 window.niggunBack = () => {
+  if (carOpen()) { closeCar(); return true; }
   if (npOpen()) { closeNP(); return true; }
   if ($("overlay").classList.contains("open")) { closeDialog(); return true; }
   if ($("menu").classList.contains("open")) { $("menu").classList.remove("open"); return true; }
