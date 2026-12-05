@@ -44,6 +44,7 @@ const ICONS = {
   moon: '<path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"/>',
   heart: '<path d="M12 20s-7.5-4.6-9.2-9.3C1.6 7.4 3.8 4.5 7 4.5c2 0 3.3 1.1 5 3 1.7-1.9 3-3 5-3 3.2 0 5.4 2.9 4.2 6.2C19.5 15.4 12 20 12 20z"/>',
   heartFill: '<path d="M12 20s-7.5-4.6-9.2-9.3C1.6 7.4 3.8 4.5 7 4.5c2 0 3.3 1.1 5 3 1.7-1.9 3-3 5-3 3.2 0 5.4 2.9 4.2 6.2C19.5 15.4 12 20 12 20z" fill="currentColor"/>',
+  trophy: '<path d="M8 4h8v6a4 4 0 0 1-8 0z"/><path d="M16 5h3v2a3 3 0 0 1-3 3M8 5H5v2a3 3 0 0 0 3 3"/><path d="M12 14v4M8.5 20h7"/>',
   flame: '<path d="M12 21c-4 0-7-2.8-7-6.6 0-3.4 2.4-5.4 3.6-8 .4 1.7 1.4 3 2.6 3.6C11 6.8 12.2 4.6 14.5 3c-.2 2.8 1 4.6 2.4 6.3 1.3 1.5 2.1 3 2.1 5.1C19 18.2 16 21 12 21z"/>',
   history: '<path d="M3.5 12a8.5 8.5 0 1 0 2.5-6"/><path d="M3 4v4h4"/><path d="M12 8v4.5l3 1.8"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
@@ -236,6 +237,81 @@ function artistIndex() {
 }
 const artistByKey = (k) => (artistIndex(), S.artCache.byKey.get(k));
 
+// ---- forgiving search: spelling mistakes (madona → Madonna, beatls → Beatles) and Hebrew ↔ English names
+// (אייל גולן → Eyal Golan, מדונה → Madonna). Exact matches come first, the "close enough" ones after them.
+const HEB_SOUND = { "ג": "g", "ד": "d", "ה": "h", "ז": "z", "ח": "h", "ט": "t", "כ": "k", "ך": "k", "ל": "l", "מ": "m", "ם": "m",
+  "נ": "n", "ן": "n", "ס": "s", "פ": "p", "ף": "p", "צ": "z", "ץ": "z", "ק": "k", "ר": "r", "ש": "s", "ת": "t" };
+const isHeb = (t) => /[\u05d0-\u05ea]/.test(t);
+const SHORT_WORDS = new Set("the to it is in on of at by be do go oh my me you a i an and or no so we he she all את של על עם זה זו לא כי גם".split(" "));
+// the consonants as they sound, so the same name written in Hebrew or in English looks the same
+// (ב/v/w are left out: ו is sometimes a vowel and sometimes a v)
+function soundOf(t) {
+  if (isHeb(t)) {
+    let o = "";
+    for (const ch of t.replace(/ה$/, "")) o += HEB_SOUND[ch] || (/[a-z0-9]/.test(ch) ? ch : "");
+    return o.replace(/(.)\1+/g, "$1");
+  }
+  return t.replace(/sch|sh/g, "s").replace(/ch|kh/g, "h").replace(/ph|f/g, "p").replace(/th/g, "t").replace(/t[zs]/g, "z")
+    .replace(/ck|c|q/g, "k").replace(/x/g, "ks").replace(/j/g, "g").replace(/[bvw]/g, "").replace(/h$/, "")
+    .replace(/[aeiouy]/g, "").replace(/(.)\1+/g, "$1");
+}
+const FINALS = { "ך": "כ", "ם": "מ", "ן": "נ", "ף": "פ", "ץ": "צ" };
+const foldText = (t) => String(t ?? "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f\u0591-\u05c7]/g, "")
+  .replace(/[ךםןףץ]/g, (c) => FINALS[c]).replace(/[^\p{L}\p{N}]+/gu, " ").replace(/(\p{L})\1+/gu, "$1").trim();
+function editDist(a, b, max) {
+  if (Math.abs(a.length - b.length) > max) return max + 1;
+  let prev = Array.from({ length: b.length + 1 }, (_, i) => i);
+  for (let i = 1; i <= a.length; i++) {
+    const cur = [i];
+    let best = i;
+    for (let j = 1; j <= b.length; j++) {
+      cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+      best = Math.min(best, cur[j]);
+    }
+    if (best > max) return max + 1;
+    prev = cur;
+  }
+  return prev[b.length];
+}
+const searchWords = (t) => foldText(t).split(" ").filter(Boolean).map((w) => ({ w, heb: isHeb(w), snd: soundOf(w) }));
+const wordsCache = new Map();
+function wordsOf(text) {
+  let r = wordsCache.get(text);
+  if (!r) {
+    if (wordsCache.size > 30000) wordsCache.clear();
+    wordsCache.set(text, (r = searchWords(text)));
+  }
+  return r;
+}
+function wordMatches(q, t) {
+  if (t.w.includes(q.w)) return true;
+  if (q.heb !== t.heb) {  // אייל ↔ Eyal
+    if (q.snd.length >= 2) return t.snd.startsWith(q.snd);
+    // one sound only (טוטו = Toto): the words must also be about as long, and not "the" / "to"
+    return !!q.snd && q.snd === t.snd && Math.abs(t.w.length - q.w.length) <= 1 && !SHORT_WORDS.has(t.w) && !SHORT_WORDS.has(q.w);
+  }
+  if (q.w.length < 4) return false;
+  const max = q.w.length >= 7 ? 2 : 1;
+  return editDist(q.w, t.w, max) <= max || (t.w.length > q.w.length && editDist(q.w, t.w.slice(0, q.w.length), max) <= max);
+}
+// list → the items that match the search; exact matches first, then the close ones (same order as the list otherwise)
+function searchFilter(list, query, textOf) {
+  const raw = String(query || "").trim().toLowerCase();
+  if (!raw) return list;
+  const qw = searchWords(raw);
+  const exact = [], close = [];
+  for (const x of list) {
+    const text = textOf(x);
+    if (text.toLowerCase().includes(raw)) exact.push(x);
+    else if (qw.length) {
+      const tw = wordsOf(text);
+      if (qw.every((q) => tw.some((t) => wordMatches(q, t)))) close.push(x);
+    }
+  }
+  return exact.concat(close);
+}
+const songText = (s) => [s.title, s.artist, s.genre, s.year].join(" ");
+
 // ---- smart mixes: playlists that make themselves, a new draw every day
 function seededShuffle(arr, seedText) {
   let h = 2166136261;
@@ -293,8 +369,6 @@ function filteredSongs(ignoreSearch = false) {
   else if (f.startsWith("decade:")) list = list.filter((s) => (s.decade || "") === f.slice(7));
   else if (f.startsWith("genre:")) list = list.filter((s) => (s.genre || "") === f.slice(6));
   else if (f === "unclassified") list = list.filter(isUnclassified);
-  const q = ignoreSearch ? "" : S.search.trim().toLowerCase();
-  if (q) list = list.filter((s) => [s.title, s.artist, s.genre, s.year].join(" ").toLowerCase().includes(q));
   const by = {
     added: (a, b) => b.added - a.added,
     artist: (a, b) => (a.artist || "~").localeCompare(b.artist || "~", "he") || a.title.localeCompare(b.title, "he"),
@@ -302,6 +376,7 @@ function filteredSongs(ignoreSearch = false) {
     year: (a, b) => (a.year || 9999) - (b.year || 9999) || (a.artist || "").localeCompare(b.artist || ""),
   }[S.sort];
   if (!special || S.sort !== "added") list.sort(by);
+  if (!ignoreSearch && S.search.trim()) list = searchFilter(list, S.search, songText);
   return list;
 }
 
@@ -335,7 +410,7 @@ function renderLibSide() {
     : '<div class="muted" style="font-size:12px;padding:2px 10px">עוד אין פלייליסטים</div>';
   const chips = [["all", "הכל"], ["fav", "❤️ מועדפים"], ["artists", "🎤 אמנים"]].concat(mixes.map((m) => [m.key, m.label]))
     .concat(S.lists.playlists.map((p) => ["pl:" + p.id, "🎶 " + p.name]))
-    .concat([["recent", "חדשים"], ["played", "🕘 לאחרונה"], ["top", "🔥 הכי מושמעים"]])
+    .concat([["recent", "חדשים"], ["played", "🕘 לאחרונה"], ["top", "🔥 הכי מושמעים"], ["wrapped", "🏆 הסיכום שלי"]])
     .concat(decs.map((d) => ["decade:" + d, decadeLabel(d).replace("שנות ה-", "")]))
     .concat(gens.map((g) => ["genre:" + g, g]));
   if (uncl) chips.push(["unclassified", "לא מסווגים"]);
@@ -450,7 +525,7 @@ function renderSync(st) {
   const box = $("syncBanner");
   if (!sy || !sy.running) {
     box.style.display = "none";
-    if (syncWas && sy) toast(sy.error ? sy.error : `הועתקו ${sy.copied} שירים מהמחשב`, sy.error ? "bad" : "ok");
+    if (syncWas && sy) toast(sy.error ? sy.error : `הועתקו ${sy.copied} שירים מהמחשב` + (sy.playlists ? ` · ${sy.playlists === 1 ? "פלייליסט אחד נוצר" : sy.playlists + " פלייליסטים נוצרו"}` : ""), sy.error ? "bad" : "ok");
     syncWas = false;
     return;
   }
@@ -515,6 +590,7 @@ function renderLib() {
   const body = $("libBody");
   if (f === "dups") return renderDups();
   if (f === "artists") return renderArtists();
+  if (f === "wrapped") return renderWrapped();
   const list = filteredSongs();
   $("libMeta").textContent = list.length === 1 ? "שיר אחד" : list.length + " שירים";
   S.visible = list;
@@ -563,8 +639,7 @@ function renderLib() {
 function renderArtists() {
   const body = $("libBody");
   $("libActions").style.display = "none";
-  const q = S.search.trim().toLowerCase();
-  const list = artistIndex().filter((a) => !q || a.name.toLowerCase().includes(q));
+  const list = searchFilter(artistIndex(), S.search, (a) => a.name);
   $("libMeta").textContent = list.length === 1 ? "אמן אחד" : list.length + " אמנים";
   S.visible = null;
   if (!list.length) {
@@ -735,7 +810,7 @@ audio.addEventListener("playing", () => {
   clearTimeout(playTimer);
   playTimer = setTimeout(() => {
     const c = currentSong();
-    if (c && c.id === s.id && !audio.paused) { playCounted = s.id; api("/api/played", { id: s.id }).catch(() => {}); }
+    if (c && c.id === s.id && !audio.paused) { playCounted = s.id; api("/api/played", { id: s.id, secs: Math.round(audio.duration || 0) }).catch(() => {}); }
   }, 20000);
 });
 function loadCurrent() {
@@ -924,6 +999,7 @@ function filterTitle(f) {
   if (f === "fav") return "❤️ מועדפים";
   if (f === "played") return "🕘 ניגנת לאחרונה";
   if (f === "top") return "🔥 הכי מושמעים";
+  if (f === "wrapped") return "🏆 הסיכום שלי";
   if (f.startsWith("pl:")) return (playlistById(f.slice(3)) || { name: "פלייליסט" }).name;
   if (f.startsWith("decade:")) return decadeLabel(f.slice(7));
   if (f === "artists") return "🎤 אמנים";
@@ -933,7 +1009,8 @@ function filterTitle(f) {
 }
 async function loadLists() {
   const d = await api("/api/lists");
-  S.lists = { favorites: d.favorites, playlists: d.playlists, plays: d.plays, fav: new Set(d.favorites), version: d.version };
+  S.lists = { favorites: d.favorites, playlists: d.playlists, plays: d.plays, months: d.months || {}, listen: d.listen || {},
+    fav: new Set(d.favorites), version: d.version };
   if (S.filter.startsWith("pl:") && !playlistById(S.filter.slice(3))) S.filter = "all";
   renderLibSide();
   renderLib();
@@ -1073,6 +1150,7 @@ async function runFind() {
   const r = await api("/api/find?q=" + encodeURIComponent(q)).catch(() => ({ ok: false, results: [] }));
   if (seq !== F.seq) return;
   F.results = r.results || [];
+  F.corrected = r.corrected || "";
   renderFind(r.ok ? "" : r.error);
 }
 function renderFind(err) {
@@ -1080,7 +1158,7 @@ function renderFind(err) {
   if (err) { box.innerHTML = `<div class="find-hint" style="color:var(--bad)">${esc(err)}</div>`; return; }
   if (!F.results.length) { box.innerHTML = '<div class="muted find-hint">לא נמצאו שירים. נסה לכתוב גם את שם האמן.</div>'; return; }
   const left = findLeft().length;
-  box.innerHTML = (left > 1 ? `<div class="find-all"><span class="muted">${F.results.length} שירים נמצאו</span>
+  box.innerHTML = (F.corrected ? `<div class="find-fix muted">מציג תוצאות עבור <b>${esc(F.corrected)}</b></div>` : "") + (left > 1 ? `<div class="find-all"><span class="muted">${F.results.length} שירים נמצאו</span>
       <button class="btn sm" id="findAll">${ic("download", 14)}הורד את כולם (${left})</button></div>` : "") + F.results.map((x, i) => {
     const state = x.have ? `<span class="badge" title="בספרייה">${ic("check", 13)}<span class="bl">בספרייה</span></span>`
       : F.added.has(x.id) ? `<span class="badge dec" title="נוסף">${ic("check", 13)}<span class="bl">נוסף</span></span>`
@@ -1270,15 +1348,19 @@ async function openPcLibrary() {
     };
     return;
   }
-  S.pc = { songs: r.songs, sel: new Set(), filter: "all", q: "" };
+  S.pc = { songs: r.songs, playlists: r.playlists || [], mk: new Set(), sel: new Set(), filter: "all", q: "" };
   renderPc();
 }
 function pcFiltered() {
   const { songs, filter, q } = S.pc;
-  const qq = q.trim().toLowerCase();
-  return songs.filter((x) => (filter === "all" || (filter.startsWith("decade:") ? (x.decade || "") === filter.slice(7) : (x.genre || "") === filter.slice(6)))
-    && (!qq || [x.title, x.artist, x.genre, x.year].join(" ").toLowerCase().includes(qq)))
+  if (filter.startsWith("pl:")) {  // a playlist keeps its own order
+    const byId = new Map(songs.map((x) => [x.id, x]));
+    const pl = S.pc.playlists[+filter.slice(3)];
+    return searchFilter(pl ? pl.songs.map((id) => byId.get(id)).filter(Boolean) : [], q, (x) => [x.title || x.file, x.artist, x.genre, x.year].join(" "));
+  }
+  const list = songs.filter((x) => filter === "all" || (filter.startsWith("decade:") ? (x.decade || "") === filter.slice(7) : (x.genre || "") === filter.slice(6)))
     .sort((a, b) => (a.artist || "~").localeCompare(b.artist || "~", "he") || (a.title || "").localeCompare(b.title || "", "he"));
+  return searchFilter(list, q, (x) => [x.title || x.file, x.artist, x.genre, x.year].join(" "));
 }
 function renderPc() {
   const P = S.pc, all = P.songs;
@@ -1292,17 +1374,29 @@ function renderPc() {
   const size = selSongs.reduce((a, x) => a + (x.size || 0), 0);
   $("pcBody").innerHTML = `
     <p class="muted" style="margin:0 0 10px;font-size:12.5px">${all.length} שירים במחשב · ${all.filter((x) => x.have).length} כבר בטלפון. בחר שירים או קטגוריה שלמה להעתקה.</p>
-    <div class="pc-chips">${chip("all", "הכל", all.length)}${DECADE_ORDER.filter((d) => dec[d]).map((d) => chip("decade:" + d, decadeLabel(d).replace("שנות ה-", ""), dec[d])).join("")}${Object.keys(gen).sort((a, b) => gen[b] - gen[a]).map((g) => chip("genre:" + g, g, gen[g])).join("")}</div>
-    <div class="search" style="width:100%;margin:8px 0"><span>${ic("search", 16)}</span><input id="pcQ" placeholder="חיפוש שיר או אמן…" value="${esc(P.q)}"></div>
+    <div class="pc-chips">${chip("all", "הכל", all.length)}${P.playlists.map((pl, i) => chip("pl:" + i, "🎶 " + pl.name, pl.songs.length)).join("")}${DECADE_ORDER.filter((d) => dec[d]).map((d) => chip("decade:" + d, decadeLabel(d).replace("שנות ה-", ""), dec[d])).join("")}${Object.keys(gen).sort((a, b) => gen[b] - gen[a]).map((g) => chip("genre:" + g, g, gen[g])).join("")}</div>
+    <div class="search" style="width:100%;margin:8px 0"><span>${ic("search", 16)}</span><input id="pcQ" placeholder="חיפוש שיר או אמן…" value="${esc(P.q)}">${micBtn("pcQ")}</div>
+    ${P.filter.startsWith("pl:") ? `<label class="pc-all pc-mk"><input type="checkbox" id="pcMk" ${P.mk.has(+P.filter.slice(3)) ? "checked" : ""}>
+      ליצור בטלפון את הפלייליסט "${esc(P.playlists[+P.filter.slice(3)].name)}"</label>` : ""}
     <label class="pc-all"><input type="checkbox" id="pcAll" ${allSel ? "checked" : ""} ${missing.length ? "" : "disabled"}>
       בחר את כל ${missing.length} השירים החסרים ${P.filter === "all" ? "" : "בקטגוריה הזו"}</label>
     <div class="pc-list">${list.map((x) => `<div class="pc-row ${x.have ? "have" : ""} ${P.sel.has(x.id) ? "sel" : ""}" data-pid="${esc(x.id)}">
         <span class="ck">${ic("check", 14)}</span><img loading="lazy" src="/api/pc/cover/${encodeURIComponent(x.id)}" alt="">
         <div class="info"><div class="t">${esc(x.title || x.file)}</div><div class="s">${esc([x.artist, x.year, x.genre].filter(Boolean).join(" · "))}</div></div>
         ${x.have ? '<span class="badge">כבר בטלפון</span>' : ""}</div>`).join("") || '<p class="muted">אין שירים בסינון הזה</p>'}</div>
-    <div class="pc-foot"><span>${selSongs.length ? `נבחרו <b>${selSongs.length}</b> שירים · ${mb(size)}` : "לא נבחרו שירים"}</span>
-      <button class="btn primary" id="pcCopy" ${selSongs.length ? "" : "disabled"}>${ic("download", 16)}העתק לטלפון</button></div>`;
-  $("pcBody").querySelectorAll("[data-pf]").forEach((b) => (b.onclick = () => { P.filter = b.dataset.pf; renderPc(); }));
+    <div class="pc-foot"><span>${selSongs.length ? `נבחרו <b>${selSongs.length}</b> שירים · ${mb(size)}` : "לא נבחרו שירים"}${P.mk.size ? ` · ${P.mk.size === 1 ? "פלייליסט אחד" : P.mk.size + " פלייליסטים"}` : ""}</span>
+      <button class="btn primary" id="pcCopy" ${selSongs.length || P.mk.size ? "" : "disabled"}>${ic("download", 16)}${selSongs.length || !P.mk.size ? "העתק לטלפון" : "צור את הפלייליסט"}</button></div>`;
+  $("pcBody").querySelectorAll("[data-pf]").forEach((b) => (b.onclick = () => {
+    P.filter = b.dataset.pf;
+    if (P.filter.startsWith("pl:") && !P.seen?.has(P.filter)) {
+      // the first tap on a playlist picks all of it: its missing songs, and the playlist itself
+      (P.seen = P.seen || new Set()).add(P.filter);
+      P.mk.add(+P.filter.slice(3));
+      pcFiltered().filter((x) => !x.have).forEach((x) => P.sel.add(x.id));
+    }
+    renderPc();
+  }));
+  if ($("pcMk")) $("pcMk").onchange = (e) => { const i = +P.filter.slice(3); e.target.checked ? P.mk.add(i) : P.mk.delete(i); renderPc(); };
   $("pcQ").oninput = (e) => { P.q = e.target.value; const pos = e.target.selectionStart; renderPc(); $("pcQ").focus(); $("pcQ").setSelectionRange(pos, pos); };
   $("pcAll").onchange = (e) => { missing.forEach((x) => (e.target.checked ? P.sel.add(x.id) : P.sel.delete(x.id))); renderPc(); };
   $("pcBody").querySelector(".pc-list").onclick = (e) => {
@@ -1315,12 +1409,185 @@ function renderPc() {
     $("pcBody").querySelector(".pc-list").scrollTop = keep;
   };
   $("pcCopy").onclick = async () => {
-    await api("/api/sync/start", { ids: [...P.sel] });
+    await api("/api/sync/start", { ids: [...P.sel], playlists: [...P.mk].map((i) => P.playlists[i]) });
     closeDialog();
     setTab("library");
-    toast(`מעתיק ${P.sel.size} שירים מהמחשב…`);
+    toast(P.sel.size ? `מעתיק ${P.sel.size} שירים מהמחשב…` : "יוצר את הפלייליסט…");
+    if (!P.sel.size) setTimeout(() => loadLists().then(() => toast("הפלייליסט מוכן בספרייה", "ok")), 2500);
   };
 }
+
+/* ============================================================ MY SUMMARY */
+// The year in Rez: what you played most, your artists, your decade. Built from the listening history.
+const MONTHS_HE = ["ינו׳", "פבר׳", "מרץ", "אפר׳", "מאי", "יוני", "יולי", "אוג׳", "ספט׳", "אוק׳", "נוב׳", "דצמ׳"];
+const MONTHS_FULL = ["ינואר", "פברואר", "מרץ", "אפריל", "מאי", "יוני", "יולי", "אוגוסט", "ספטמבר", "אוקטובר", "נובמבר", "דצמבר"];
+const wrappedYears = () => [...new Set(Object.keys(S.lists.months || {}).map((k) => k.slice(0, 4)))].sort().reverse();
+function wrappedData(period) {
+  const byId = new Map(S.songs.map((x) => [x.id, x]));
+  const counts = new Map(), months = Array(12).fill(0);
+  let secs = 0;
+  if (period === "all") Object.entries(S.lists.plays || {}).forEach(([id, p]) => counts.set(id, p.count));
+  else Object.entries(S.lists.months || {}).forEach(([ym, m]) => {
+    if (!ym.startsWith(period + "-")) return;
+    Object.entries(m).forEach(([id, n]) => { counts.set(id, (counts.get(id) || 0) + n); if (byId.has(id)) months[+ym.slice(5) - 1] += n; });
+    secs += (S.lists.listen || {})[ym] || 0;
+  });
+  const songs = [...counts].filter(([id]) => byId.has(id)).map(([id, n]) => ({ s: byId.get(id), n })).sort((a, b) => b.n - a.n);
+  const total = songs.reduce((a, x) => a + x.n, 0);
+  const tally = (keyOf) => {
+    const m = new Map();
+    songs.forEach(({ s, n }) => { const k = keyOf(s); if (k) m.set(k, (m.get(k) || 0) + n); });
+    return [...m].sort((a, b) => b[1] - a[1]);
+  };
+  return { songs, total, secs, months, artists: tally((x) => artistNames(x)[0]), decades: tally((x) => x.decade), genres: tally((x) => x.genre) };
+}
+function renderWrapped() {
+  const body = $("libBody");
+  $("libActions").style.display = "none";
+  S.visible = null;
+  const years = wrappedYears(), thisYear = String(new Date().getFullYear());
+  if (!S.wrPeriod) S.wrPeriod = wrappedData(thisYear).total >= 30 ? thisYear : "all";  // the year, once it has enough in it
+  const period = S.wrPeriod, d = wrappedData(period);
+  $("libMeta").textContent = period === "all" ? "מאז שהתחלת" : "שנת " + period;
+  const chips = `<div class="wr-chips">${[["all", "מאז ההתחלה"]].concat(years.map((y) => [y, "שנת " + y]))
+    .map(([k, l]) => `<button class="fchip ${k === period ? "on" : ""}" data-wr="${k}">${l}</button>`).join("")}</div>`;
+  if (!d.total) {
+    body.innerHTML = chips + `<div class="empty"><div class="empty-ic" data-i="trophy"></div><h3>עוד אין מספיק האזנות</h3><p>כל שיר שמנגנים יותר מ-20 שניות נספר.<br>תחזור לכאן אחרי קצת מוזיקה 🎶</p></div>`;
+    paintIcons(body);
+    return bindWr();
+  }
+  const hours = d.secs / 3600, pct = (n) => Math.round((n * 100) / d.total) + "%";
+  const top = d.songs.slice(0, 10), maxM = Math.max(...d.months, 1);
+  const firstMonth = Object.keys(S.lists.months || {}).sort()[0];
+  const artistRow = ([name, n], i) => {
+    const a = artistByKey(artistKey(name)), s = a && (a.songs.find((x) => x.year) || a.songs[0]);
+    return `<button class="wr-row" data-wa="${esc(artistKey(name))}"><span class="wr-n">${i + 1}</span><span class="wr-pic">${s ? coverImg(s) : ""}</span>
+      <span class="info"><span class="t" dir="auto">${esc(name)}</span><span class="s">${pct(n)} מההאזנות</span></span><span class="wr-c">${n}</span></button>`;
+  };
+  body.innerHTML = chips + `<div class="wr">
+    <div class="wr-hero"><div class="wr-kicker">${period === "all" ? "הסיכום שלי ב-Rez" : "השנה שלי ב-Rez · " + period}</div>
+      <div class="wr-stats">
+        <div><b>${d.total.toLocaleString("he-IL")}</b><span>השמעות</span></div>
+        ${period !== "all" && d.secs ? `<div><b>${hours >= 10 ? Math.round(hours) : hours.toFixed(1)}</b><span>שעות האזנה</span></div>` : ""}
+        <div><b>${d.songs.length}</b><span>שירים שונים</span></div>
+        <div><b>${d.artists.length}</b><span>אמנים</span></div>
+      </div>
+      ${d.decades[0] ? `<div class="wr-fact">העשור שלך: <b>${esc(decadeLabel(d.decades[0][0]))}</b> (${pct(d.decades[0][1])} מההאזנות)${d.genres[0] ? ` · הז'אנר שלך: <b>${esc(d.genres[0][0])}</b>` : ""}</div>` : ""}
+    </div>
+    <div class="wr-grid">
+      <div class="wr-card"><div class="wr-h"><h3>השירים שלך</h3><span class="grow"></span>
+        <button class="btn sm primary" id="wrPlay">${ic("play", 14)}נגן</button><button class="btn sm" id="wrSave">${ic("plus", 14)}שמור כפלייליסט</button></div>
+        ${top.map(({ s, n }, i) => `<button class="wr-row" data-wi="${i}"><span class="wr-n">${i + 1}</span><span class="wr-pic">${coverImg(s)}</span>
+          <span class="info"><span class="t" dir="auto">${esc(s.title)}</span><span class="s" dir="auto">${esc(s.artist || "")}</span></span><span class="wr-c">${n}</span></button>`).join("")}</div>
+      <div class="wr-card"><div class="wr-h"><h3>האמנים שלך</h3></div>${d.artists.slice(0, 8).map(artistRow).join("")}</div>
+      ${period !== "all" ? `<div class="wr-card wr-wide"><div class="wr-h"><h3>לאורך השנה</h3></div>
+        <div class="wr-bars">${d.months.map((n, i) => `<div class="wr-bar" title="${n} השמעות"><span style="height:${Math.round((n * 100) / maxM)}%"></span><small>${MONTHS_HE[i]}</small></div>`).join("")}</div></div>` : ""}
+    </div>
+    ${firstMonth ? `<p class="muted wr-note">הסיכום לפי שנים נאסף החל מ${MONTHS_FULL[+firstMonth.slice(5) - 1]} ${firstMonth.slice(0, 4)}.</p>` : ""}
+  </div>`;
+  bindWr(top.map((x) => x.s), period === "all" ? "הטופ שלי" : "הטופ של " + period);
+}
+function bindWr(top, label) {
+  $("libBody").querySelectorAll("[data-wr]").forEach((b) => (b.onclick = () => { S.wrPeriod = b.dataset.wr; renderWrapped(); }));
+  if (!top) return;
+  $("wrPlay").onclick = () => playList(top, 0, label);
+  $("wrSave").onclick = async () => {
+    await api("/api/lists/create", { name: label, ids: top.map((x) => x.id) });
+    await loadLists();
+    toast(`נשמר הפלייליסט "${label}"`, "ok");
+  };
+  $("libBody").querySelectorAll("[data-wi]").forEach((r) => (r.onclick = () => playList(top, +r.dataset.wi, label)));
+  $("libBody").querySelectorAll("[data-wa]").forEach((r) => (r.onclick = () => { S.filter = "artist:" + r.dataset.wa; markSide(); renderLib(); scrollLibTop(); }));
+}
+
+/* ============================================================ BACKUP AND RESTORE */
+// Favourites, playlists, listening history and how the app looks. The server keeps a copy every day
+// in the music folder; restoring only adds (nothing is deleted).
+const UI_PREFS = ["theme", "xfade", "bigUi", "sort", "view", "npLyrics", "shuffle", "repeat", "vol"];
+function postPrefs() {
+  const prefs = {};
+  UI_PREFS.forEach((k) => { const v = localStorage.getItem(k); if (v !== null) prefs[k] = v; });
+  api("/api/prefs", { prefs }).catch(() => {});
+}
+document.addEventListener("visibilitychange", () => { if (document.hidden) postPrefs(); });
+setTimeout(postPrefs, 5000);
+const fmtWhen = (ms) => new Date(ms).toLocaleString("he-IL", { day: "numeric", month: "numeric", year: "numeric", hour: "2-digit", minute: "2-digit" });
+async function loadBackups() {
+  const r = await api("/api/backup/list", {}).catch(() => ({ backups: [] }));
+  const box = $("bkBox");
+  if (!box) return;
+  const list = r.backups || [], win = S.st.platform === "windows";
+  const folder = (r.folder || "").split(/[\\/]/).pop();
+  box.innerHTML = `<p class="muted" style="font-size:12.5px;line-height:1.6;margin:0 0 8px">המועדפים, הפלייליסטים, היסטוריית ההאזנה וההגדרות נשמרים לבד כל יום,
+      בתיקייה <b>${esc(folder)}</b> שבתוך תיקיית השירים. במעבר ל${win ? "מחשב" : "טלפון"} חדש מעתיקים את הקובץ לאותה תיקייה שם ולוחצים <b>שחזר</b>.
+      השחזור רק מוסיף – הוא לא מוחק כלום.</p>
+    <div class="bk-acts"><button class="btn sm" id="bkMake">${ic("download", 14)}גבה עכשיו</button>
+      ${win ? `<button class="btn sm" id="bkOpen">${ic("folder", 14)}פתח את התיקייה</button>` : ""}</div>
+    ${list.length ? `<div class="bk-list">${list.slice(0, 5).map((b) => `<div class="bk-row"><div class="info"><b>${fmtWhen(b.created)}</b>
+        <small>${b.auto ? "אוטומטי" : "ידני"}${b.from ? " · " + esc(b.from) : ""} · ${b.playlists} פלייליסטים · ${b.favorites} מועדפים</small></div>
+        <button class="btn sm" data-bk="${esc(b.name)}">שחזר</button></div>`).join("")}</div>` : '<p class="muted" style="font-size:12.5px;margin:8px 0 0">עוד אין גיבויים.</p>'}`;
+  $("bkMake").onclick = async () => {
+    postPrefs();
+    await sleep(300);
+    const m = await api("/api/backup/make", {});
+    toast(m.ok ? "הגיבוי נשמר" : m.error, m.ok ? "ok" : "bad");
+    loadBackups();
+  };
+  if ($("bkOpen")) $("bkOpen").onclick = () => api("/api/backup/open", {});
+  box.querySelectorAll("[data-bk]").forEach((b) => (b.onclick = async () => {
+    const it = list.find((x) => x.name === b.dataset.bk);
+    if (!(await confirmBox("שחזור מגיבוי", `הגיבוי מ-${esc(fmtWhen(it.created))} יתווסף למה שיש עכשיו: ${it.playlists} פלייליסטים, ${it.favorites} מועדפים והיסטוריית ההאזנה. שום דבר לא יימחק.`, "שחזר"))) return;
+    const res = await api("/api/backup/restore", { name: it.name });
+    if (!res.ok) return toast(res.error, "bad");
+    Object.entries(res.prefs || {}).forEach(([k, v]) => { if (UI_PREFS.includes(k)) localStorage.setItem(k, v); });
+    toast(`שוחזר: ${res.playlists} פלייליסטים חדשים, ${res.favorites} מועדפים חדשים`, "ok");
+    setTimeout(() => location.reload(), 1500);
+  }));
+}
+
+/* ============================================================ VOICE SEARCH */
+// Phone: Google's speech dialog (app version 8 and up). PC: the browser's own speech recognition.
+const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+const voiceNative = () => !!(window.NiggunApp && NiggunApp.voice);
+const voiceOk = () => voiceNative() || (!!SpeechRec && !window.NiggunApp);
+const micBtn = (target) => voiceOk() ? `<button class="mic-btn" data-mic="${target}" title="חיפוש קולי" aria-label="חיפוש קולי">${ic("mic", 18)}</button>` : "";
+const VOICE = { target: null, rec: null };
+function voiceInto(target) {
+  if (VOICE.rec) { VOICE.rec.abort(); return; }
+  VOICE.target = target;
+  if (voiceNative()) return NiggunApp.voice();
+  const r = new SpeechRec();
+  r.lang = "he-IL";
+  r.interimResults = true;
+  VOICE.rec = r;
+  micState(true);
+  r.onresult = (e) => {
+    const last = e.results[e.results.length - 1];
+    voiceText([...e.results].map((x) => x[0].transcript).join(""), last.isFinal);
+  };
+  r.onerror = (e) => {
+    if (e.error === "not-allowed" || e.error === "service-not-allowed") toast("צריך לאשר ל-Rez להשתמש במיקרופון", "bad");
+    else if (e.error === "no-speech") toast("לא שמעתי כלום – נסה שוב");
+    else if (e.error !== "aborted") toast("החיפוש הקולי לא זמין כרגע", "bad");
+  };
+  r.onend = () => { VOICE.rec = null; micState(false); };
+  try { r.start(); toast("🎤 מקשיב… אמור שם של שיר או אמן"); } catch { VOICE.rec = null; micState(false); }
+}
+function voiceText(t, final) {
+  const el = $(VOICE.target);
+  t = (t || "").trim();
+  if (!el || !t) return;
+  el.value = t;
+  el.dispatchEvent(new Event("input"));
+  if (final && VOICE.target === "findQ") { clearTimeout(F.timer); runFind(); }
+}
+window.niggunVoice = (t) => voiceText(t, true);  // the phone app sends what it heard
+function micState(on) { document.querySelectorAll(".mic-btn").forEach((b) => b.classList.toggle("on", on && b.dataset.mic === VOICE.target)); }
+document.addEventListener("click", (e) => {
+  const b = e.target.closest(".mic-btn");
+  if (b) { e.preventDefault(); voiceInto(b.dataset.mic); }
+});
+document.querySelectorAll(".search input#libSearch, .search input#findQ").forEach((inp) => inp.insertAdjacentHTML("afterend", micBtn(inp.id)));
 
 /* ============================================================ CAR MODE */
 // Huge buttons and text for the car (or for anyone who wants it simple). Swipe left / right to change songs.
@@ -2056,6 +2323,8 @@ function openSettings() {
       <button data-big="off">רגיל</button>
       <button data-big="on">מוגדל</button>
     </div>` : ""}
+    <div class="d-sec">גיבוי ושחזור</div>
+    <div id="bkBox"><p class="muted" style="font-size:12.5px">טוען…</p></div>
     ${updatesSection(st)}
     <div class="d-sec">התחברות (cookies.txt)</div>
     <p class="muted" style="font-size:12.5px;line-height:1.6;margin:0">${st.hasCookies ? "נמצא קובץ cookies.txt בתיקיית bin. משמש רק כשיוטיוב דורש התחברות (למשל סרטון מוגבל גיל). הקובץ מכיל פרטי התחברות לחשבון – אל תעביר אותו לאחרים." : "לא נמצא קובץ cookies.txt. רוב השירים יורדים בלעדיו."}</p>`);
@@ -2063,6 +2332,7 @@ function openSettings() {
   $("dialog").querySelectorAll("input[data-k]").forEach((i) => (i.onchange = () => api("/api/settings", { [i.dataset.k]: i.checked }).then(poll0)));
   if ($("setUpd")) $("setUpd").onclick = async () => { const r = await api("/api/engine/update", {}); toast(r.ok ? "מעדכן את המנוע…" : "אי אפשר לעדכן עכשיו", r.ok ? "" : "bad"); closeDialog(); };
   bindUpdates(st);
+  loadBackups();
   const markTheme = () => $("themeSeg").querySelectorAll("button").forEach((b) => b.classList.toggle("on", b.dataset.theme === themePref()));
   $("themeSeg").onclick = (e) => {
     const b = e.target.closest("button[data-theme]");

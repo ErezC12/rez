@@ -2,6 +2,7 @@ package com.niggun.app;
 
 import android.app.Activity;
 import android.app.PendingIntent;
+import android.content.ActivityNotFoundException;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
@@ -16,6 +17,7 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
+import android.speech.RecognizerIntent;
 import android.util.Base64;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebChromeClient;
@@ -34,6 +36,7 @@ import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.security.SecureRandom;
+import java.util.ArrayList;
 
 /**
  * Niggun for Android: a full-screen window onto the Niggun engine, which runs
@@ -386,6 +389,31 @@ public class MainActivity extends Activity {
         }).start();
     }
 
+    static final int REQ_VOICE = 9;
+
+    void startVoice() {
+        Intent i = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+                .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                .putExtra(RecognizerIntent.EXTRA_LANGUAGE, "he-IL")
+                .putExtra("android.speech.extra.EXTRA_ADDITIONAL_LANGUAGES", new String[]{"en-US"})
+                .putExtra(RecognizerIntent.EXTRA_PROMPT, "אמרו שם של שיר או אמן")
+                .putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1);
+        try {
+            startActivityForResult(i, REQ_VOICE);
+        } catch (ActivityNotFoundException e) {
+            toast("לא נמצא בטלפון זיהוי דיבור (אפליקציית Google)");
+        }
+    }
+
+    @Override
+    protected void onActivityResult(int req, int res, Intent data) {
+        super.onActivityResult(req, res, data);
+        if (req != REQ_VOICE || res != RESULT_OK || data == null) return;
+        ArrayList<String> heard = data.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS);
+        if (heard == null || heard.isEmpty() || web == null) return;
+        web.evaluateJavascript("window.niggunVoice && window.niggunVoice(" + JSONObject.quote(heard.get(0)) + ")", null);
+    }
+
     /** Called from the Niggun page (only pages from localhost are ever loaded). */
     class Bridge {
         @JavascriptInterface public int version() { return VERSION; }
@@ -447,6 +475,9 @@ public class MainActivity extends Activity {
                 });
             }
         }
+
+        /** Voice search: Google's speech dialog; what was heard goes back to the page. */
+        @JavascriptInterface public void voice() { ui.post(MainActivity.this::startVoice); }
 
         @JavascriptInterface public void restartEngine() {
             ui.postDelayed(() -> { starting = false; startEngine(); }, 2500);

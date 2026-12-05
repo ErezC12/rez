@@ -390,7 +390,7 @@ def decade_of(year):
     return "%02ds" % (d % 100) if d < 2000 else "%ds" % d
 
 
-_rate = {"mb": 0.0, "it": 0.0, "itq": 0.0, "lrc": 0.0}
+_rate = {"mb": 0.0, "it": 0.0, "itq": 0.0, "lrc": 0.0, "sug": 0.0}
 _rate_lock = threading.Lock()
 
 
@@ -542,6 +542,37 @@ def lookup_song(title, artist="", channel=""):
         res["year"] = min(years)
     res["genre"] = "ישראלי" if hebrew else map_genre(res["rawGenre"])
     return res
+
+
+def spelling_fix(q):
+    """What the user probably meant ("bitels yestrday" -> "beatles yesterday"), from YouTube's search suggestions."""
+    try:
+        d = http_json("https://suggestqueries.google.com/complete/search?" + urllib.parse.urlencode(
+            {"client": "chrome", "ds": "yt", "q": q}), "sug", 0.2)
+        best = (d[1] or [""])[0].strip()
+    except Exception:
+        return ""
+    return best if best and norm(best) != norm(q) else ""
+
+
+def _find_hits(q, results):
+    """How many results really have all the searched words in them."""
+    words = norm(q).split()
+    return sum(1 for r in results if all(w in norm(r["artist"] + " " + r["title"]) for w in words))
+
+
+def find_search(q):
+    """The Downloads search; with a spelling mistake ("metalica nothing els maters") the fixed words are used,
+    when they find the songs better than the words as typed."""
+    q = (q or "").strip()
+    res = find_songs(q)
+    if len(q) >= 3:
+        fixed = spelling_fix(q)
+        if fixed:
+            more = find_songs(fixed)
+            if _find_hits(fixed, more) > _find_hits(q, res) or (more and not res):
+                return {"ok": True, "results": more, "corrected": fixed}
+    return {"ok": True, "results": res}
 
 
 def find_songs(q):
@@ -1134,7 +1165,8 @@ class Lists:
             os.makedirs(library.data_dir, exist_ok=True)
             write_json(self._path(), d)
             self.version += 1
-            return result
+        backup_auto()
+        return result
 
     def favorite(self, sid, on):
         def f(d):
@@ -1173,15 +1205,146 @@ class Lists:
             return True
         return self.change(f)
 
-    def played(self, sid):
+    def played(self, sid, secs=0):
         def f(d):
             p = d["plays"].setdefault(sid, {"count": 0, "last": 0})
             p["count"] += 1
             p["last"] = now_ms()
+            month = time.strftime("%Y-%m")  # for the yearly summary
+            m = d.setdefault("months", {}).setdefault(month, {})
+            m[sid] = m.get(sid, 0) + 1
+            listen = d.setdefault("listen", {})
+            listen[month] = listen.get(month, 0) + max(0, min(int(secs or 0), 3600))
         self.change(f)
 
 
 lists = Lists()
+
+
+# ---------------------------------------------------------------- backup and restore
+# Favourites, playlists, listening history and the look of the app, in one file in the music folder:
+# a new one every day (the last 7 are kept) and whenever the user asks. Restoring adds to what is
+# there and never deletes; restoring the same file twice changes nothing.
+
+BACKUP_DIR_NAME = "Rez - גיבויים"
+UI_PREFS = ("theme", "xfade", "bigUi", "sort", "view", "npLyrics", "shuffle", "repeat", "vol")
+_backup_last = {"t": 0.0}
+
+
+def backup_dir():
+    return os.path.join(library.dir, BACKUP_DIR_NAME)
+
+
+def backup_make(auto=False):
+    d = lists.get()
+    if not (d["favorites"] or d["playlists"] or d["plays"]):
+        return None
+    ids = set(d["favorites"]) | set(d["plays"]) | {i for pl in d["playlists"] for i in pl["songs"]}
+    with library.lock:
+        songs = {sid: {"videoId": x.get("videoId"), "artist": x.get("artist", ""), "title": x.get("title", ""), "file": x.get("file", "")}
+                 for sid, x in library.songs.items() if sid in ids}
+    data = {"app": "rez", "kind": "backup", "v": 1, "created": now_ms(), "from": "המחשב" if IS_WIN else device_name(),
+            "lists": d, "songs": songs, "prefs": settings.get("uiPrefs") or {}}
+    folder = backup_dir()
+    os.makedirs(folder, exist_ok=True)
+    # the day's automatic copy is kept up to date during the day; a manual one is a new file each time
+    name = "auto-rez-backup-" + time.strftime("%Y-%m-%d") + ".json" if auto else "rez-backup-" + time.strftime("%Y-%m-%d_%H%M%S") + ".json"
+    write_json(os.path.join(folder, name), data)
+    if auto:
+        old = sorted(f for f in os.listdir(folder) if f.startswith("auto-rez-backup-") and f.endswith(".json"))
+        for f in old[:-7]:
+            try:
+                os.remove(os.path.join(folder, f))
+            except OSError:
+                pass
+    return name
+
+
+def backup_auto():
+    """After the lists changed: the day's copy, refreshed at most every 10 minutes."""
+    if time.time() - _backup_last["t"] < 600 or not library.dir:
+        return
+    _backup_last["t"] = time.time()
+    try:
+        backup_make(auto=True)
+    except Exception as e:
+        log_error("backup: %s" % e)
+
+
+def backup_list():
+    folder = backup_dir()
+    out = []
+    if os.path.isdir(folder):
+        for f in os.listdir(folder):
+            if not f.lower().endswith(".json"):
+                continue
+            d = read_json(os.path.join(folder, f), {})
+            if d.get("app") != "rez" or d.get("kind") != "backup":
+                continue
+            ls = d.get("lists") or {}
+            out.append({"name": f, "created": d.get("created") or 0, "from": d.get("from", ""), "auto": f.startswith("auto-"),
+                        "favorites": len(ls.get("favorites") or []), "playlists": len(ls.get("playlists") or []),
+                        "plays": len(ls.get("plays") or {})})
+    out.sort(key=lambda x: -x["created"])
+    return out
+
+
+def backup_restore(name):
+    name = os.path.basename(name or "")
+    data = read_json(os.path.join(backup_dir(), name), {})
+    if data.get("app") != "rez" or data.get("kind") != "backup":
+        return {"ok": False, "error": "הקובץ הזה הוא לא גיבוי של Rez"}
+    src, bsongs = data.get("lists") or {}, data.get("songs") or {}
+    with library.lock:
+        local = list(library.songs.values())
+    have = {x["id"] for x in local}
+    by_vid = {x["videoId"]: x["id"] for x in local if x.get("videoId")}
+    by_key = {norm(x.get("artist", "")) + "|" + norm(x.get("title", "")): x["id"] for x in local}
+    by_file = {x["file"].lower(): x["id"] for x in local if x.get("file")}
+
+    def local_id(i):
+        """The same song on this device, even if its id here is different (another phone, a new install)."""
+        if i in have:
+            return i
+        b = bsongs.get(i) or {}
+        return (by_vid.get(b.get("videoId")) or by_key.get(norm(b.get("artist", "")) + "|" + norm(b.get("title", "")))
+                or by_file.get((b.get("file") or "").lower()) or i)
+
+    counts = {"favorites": 0, "playlists": 0}
+
+    def f(d):
+        for i in src.get("favorites") or []:
+            m = local_id(i)
+            if m not in d["favorites"]:
+                d["favorites"].append(m)
+                counts["favorites"] += 1
+        for pl in src.get("playlists") or []:
+            ids = []
+            for i in pl.get("songs") or []:
+                m = local_id(i)
+                if m not in ids:
+                    ids.append(m)
+            mine = next((x for x in d["playlists"] if x["name"] == pl.get("name")), None)
+            if mine:
+                mine["songs"] += [i for i in ids if i not in mine["songs"]]
+            else:
+                d["playlists"].append({"id": "p" + secrets.token_hex(4), "name": str(pl.get("name") or "פלייליסט")[:60],
+                                       "songs": ids, "created": pl.get("created") or now_ms()})
+                counts["playlists"] += 1
+        for i, pc in (src.get("plays") or {}).items():
+            cur = d["plays"].setdefault(local_id(i), {"count": 0, "last": 0})
+            cur["count"] = max(cur["count"], int(pc.get("count") or 0))
+            cur["last"] = max(cur["last"], int(pc.get("last") or 0))
+        for ym, mm in (src.get("months") or {}).items():
+            dm = d.setdefault("months", {}).setdefault(ym, {})
+            for i, n in mm.items():
+                k = local_id(i)
+                dm[k] = max(dm.get(k, 0), int(n or 0))
+        for ym, secs in (src.get("listen") or {}).items():
+            dl = d.setdefault("listen", {})
+            dl[ym] = max(dl.get(ym, 0), int(secs or 0))
+    lists.change(f)
+    return dict(ok=True, prefs=data.get("prefs") or {}, **counts)
 
 
 # ---------------------------------------------------------------- synced lyrics (LRCLIB)
@@ -1990,7 +2153,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(d)
         if path == "/api/find":
             try:
-                return self._json({"ok": True, "results": find_songs(qs.get("q", [""])[0])})
+                return self._json(find_search(qs.get("q", [""])[0]))
             except Exception as e:
                 return self._json({"ok": False, "error": "החיפוש נכשל – בדוק את החיבור לאינטרנט", "results": []})
         if path == "/api/pc/library":
@@ -2126,7 +2289,9 @@ class Handler(BaseHTTPRequestHandler):
             r.update(update_check(b.get("addr", "")))
         elif path == "/api/sync/start":
             if not sync_state["running"]:
-                threading.Thread(target=sync_from_pc, args=(b.get("ids") or None,), daemon=True).start()
+                pls = b.get("playlists") or None
+                ids = b.get("ids") or ([] if pls else None)  # only making playlists: copy nothing else
+                threading.Thread(target=sync_from_pc, args=(ids, pls), daemon=True).start()
         elif path == "/api/sync/stop":
             sync_state["stop"] = True
         elif path == "/api/trash/empty":
@@ -2141,7 +2306,24 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/lists/update":
             r["ok"] = lists.update(b.get("pid"), b.get("action"), b)
         elif path == "/api/played":
-            lists.played(b.get("id"))
+            lists.played(b.get("id"), b.get("secs") or 0)
+        elif path == "/api/prefs":
+            prefs = {k: str(v)[:40] for k, v in (b.get("prefs") or {}).items() if k in UI_PREFS}
+            if prefs != settings.get("uiPrefs"):
+                settings["uiPrefs"] = prefs
+                save_settings()
+        elif path == "/api/backup/list":
+            r["backups"] = backup_list()
+            r["folder"] = backup_dir()
+        elif path == "/api/backup/make":
+            name = backup_make()
+            if not name:
+                return self._json({"ok": False, "error": "עוד אין מה לגבות – אין מועדפים, פלייליסטים או האזנות"})
+            r["name"] = name
+        elif path == "/api/backup/restore":
+            return self._json(backup_restore(b.get("name")))
+        elif path == "/api/backup/open":
+            open_in_explorer(backup_dir())
         elif path == "/api/ping":
             pass
         else:
@@ -2348,7 +2530,10 @@ class UpdateHandler(BaseHTTPRequestHandler):
             if u.path == "/niggun/library":
                 songs = [{k: s.get(k) for k in ("id", "videoId", "file", "title", "artist", "year", "genre", "kind", "size")}
                          for s in library.list()]
-                return self._out(200, json.dumps({"songs": songs}, ensure_ascii=False).encode("utf-8"))
+                have = {x["id"] for x in songs}
+                pls = [{"name": pl["name"], "songs": [i for i in pl["songs"] if i in have]} for pl in lists.get()["playlists"]]
+                return self._out(200, json.dumps({"songs": songs, "playlists": [pl for pl in pls if pl["songs"]]},
+                                                 ensure_ascii=False).encode("utf-8"))
             s = library.songs.get(qs.get("id", [""])[0])
             if not s:
                 return self._out(404, b"{}")
@@ -2610,7 +2795,7 @@ def _install_bundle(data):
 
 
 sync_state = {"running": False, "done": 0, "total": 0, "copied": 0, "bytes": 0, "totalBytes": 0, "current": "",
-              "error": "", "pcCount": None, "stop": False}
+              "error": "", "pcCount": None, "stop": False, "playlists": 0}
 
 
 def device_id():
@@ -2664,7 +2849,8 @@ def pc_library():
             return {"ok": False, "error": check.get("error")}
     try:
         with urllib.request.urlopen(_pc_url("/niggun/library"), timeout=20) as r:
-            songs = json.loads(r.read().decode("utf-8"))["songs"]
+            got = json.loads(r.read().decode("utf-8"))
+        songs = got["songs"]
         pair_state.update(status="ok", checked=int(time.time()))
     except urllib.error.HTTPError as e:
         return {"ok": False, "error": pc_error(e)}
@@ -2674,7 +2860,7 @@ def pc_library():
     for x in songs:
         x["have"] = have(x)
         x["decade"] = decade_of(x.get("year"))
-    return {"ok": True, "songs": songs}
+    return {"ok": True, "songs": songs, "playlists": got.get("playlists") or []}
 
 
 def _phone_has():
@@ -2686,11 +2872,12 @@ def _phone_has():
                           or s["file"].lower() in have_file)
 
 
-def sync_from_pc(ids=None):
+def sync_from_pc(ids=None, playlists=None):
     """Phone side: copy songs the PC has and the phone doesn't (same file, tags and cover).
-    ids: only these songs (chosen in the app); None: everything missing."""
+    ids: only these songs (chosen in the app); None: everything missing.
+    playlists: [{name, songs: PC ids}] to make here too, from the songs the phone has afterwards."""
     st = sync_state
-    st.update(running=True, done=0, total=0, copied=0, bytes=0, totalBytes=0, current="", error="", stop=False)
+    st.update(running=True, done=0, total=0, copied=0, bytes=0, totalBytes=0, current="", error="", stop=False, playlists=0)
     try:
         if not settings.get("pcAddr") or not settings.get("pcCode"):
             check = update_check()
@@ -2703,7 +2890,7 @@ def sync_from_pc(ids=None):
             raise RuntimeError(pc_error(e))
         st["pcCount"] = len(pc_songs)
         has = _phone_has()
-        wanted = set(ids) if ids else None
+        wanted = set(ids) if ids is not None else None
         todo = [s for s in pc_songs if not has(s) and (wanted is None or s["id"] in wanted)]
         st.update(total=len(todo), totalBytes=sum(s.get("size") or 0 for s in todo))
         os.makedirs(os.path.join(library.dir, ".niggun", "covers"), exist_ok=True)
@@ -2749,7 +2936,47 @@ def sync_from_pc(ids=None):
     finally:
         library.scan()
         library.queue_classify()
+        try:
+            if playlists and not st["error"]:
+                st["playlists"] = make_pc_playlists(pc_songs, playlists)
+        except Exception as e:
+            log_error("pc playlists: %s" % e)
         st.update(running=False, current="")
+
+
+def make_pc_playlists(pc_songs, playlists):
+    """The PC's playlists, made on the phone from the songs it now has (an existing one with the same name gets the new songs)."""
+    with library.lock:
+        local = list(library.songs.values())
+    by_vid = {(x.get("videoId"), x.get("kind")): x["id"] for x in local if x.get("videoId")}
+    by_key = {norm(x.get("artist", "")) + "|" + norm(x.get("title", "")): x["id"] for x in local}
+    by_file = {x["file"].lower(): x["id"] for x in local}
+    pc = {x["id"]: x for x in pc_songs}
+    made = 0
+
+    def f(d):
+        nonlocal made
+        for pl in playlists:
+            ids = []
+            for i in pl.get("songs") or []:
+                x = pc.get(i)
+                if not x:
+                    continue
+                m = (by_vid.get((x.get("videoId"), x.get("kind"))) or by_key.get(norm(x.get("artist", "")) + "|" + norm(x.get("title", "")))
+                     or by_file.get((x.get("file") or "").lower()))
+                if m and m not in ids:
+                    ids.append(m)
+            if not ids:
+                continue
+            name = str(pl.get("name") or "פלייליסט")[:60]
+            mine = next((p for p in d["playlists"] if p["name"] == name), None)
+            if mine:
+                mine["songs"] += [i for i in ids if i not in mine["songs"]]
+            else:
+                d["playlists"].append({"id": "p" + secrets.token_hex(4), "name": name, "songs": ids, "created": now_ms()})
+            made += 1
+    lists.change(f)
+    return made
 
 
 send_state = {"running": False, "sent": 0, "error": "", "last": 0, "current": ""}
