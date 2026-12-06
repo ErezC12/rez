@@ -152,9 +152,19 @@ def similar(a, b):
     return difflib.SequenceMatcher(None, a, b).ratio()
 
 
+QUOTE_CHARS = "‘’“”\"`«»„"
+
+
 def split_title(title):
-    m = re.match(r"^(.+?)\s+[-–—]\s+(.+)$", title or "") or re.match(r"^([^:：]{2,40})\s*[:：]\s+(.+)$", title or "")
-    return (m.group(1).strip(), m.group(2).strip()) if m else ("", (title or "").strip())
+    """ "Artist - Song", also "Artist- Song" and a quoted name with promo text after it:
+    "‘Queen - Return of the Champions’ available on platforms now!" -> ("Queen", "Return of the Champions")"""
+    t = (title or "").strip()
+    q = re.match(r"^[‘“\"«„](.+?)[’”\"»“]", t)
+    if q and re.search(r"\s[-–—]\s|[-–—]\s", q.group(1)):
+        t = q.group(1)
+    m = re.match(r"^(.+?)(?:\s+[-–—]\s*|\s*[-–—]\s+)(.+)$", t) or re.match(r"^([^:：]{2,40})\s*[:：]\s+(.+)$", t)
+    strip = QUOTE_CHARS + " "
+    return (m.group(1).strip(strip), m.group(2).strip(strip)) if m else ("", t.strip(strip))
 
 
 def has_hebrew(s):
@@ -412,6 +422,7 @@ def http_json(url, kind, gap):
 
 
 CLASSIFY_VERSION = 2
+RECHECK_VERSION = 3  # unmatched songs only: titles are read better since 1.15.1
 
 # words that mark an alternative recording rather than the original song
 VARIANT_RE = re.compile(r"(?i)\b(live|acoustic|remix|demo|edit|mix|version|instrumental|sessions?|re-?recorded|karaoke|"
@@ -985,7 +996,8 @@ class Library:
         with self.lock:
             if ids is None:  # unclassified songs, and songs classified by an older algorithm
                 ids = [k for k, s in self.songs.items()
-                       if not s.get("classified") or (s.get("clsVer") != CLASSIFY_VERSION and not s.get("edited"))]
+                       if not s.get("classified") or (s.get("clsVer") not in (CLASSIFY_VERSION, RECHECK_VERSION) and not s.get("edited"))
+                       or (not s.get("matched") and s.get("clsVer") != RECHECK_VERSION and not s.get("edited"))]
             for sid in ids:
                 if force and sid in self.songs:
                     self.songs[sid]["classified"] = False
@@ -1031,10 +1043,14 @@ class Library:
                         continue
                     if r["matched"]:
                         s["artist"], s["title"] = r["artist"], r["track"]
+                    elif not s.get("edited"):
+                        pa, pt = split_title(title)
+                        if pa and (not s.get("artist") or norm(s["artist"]) == norm(pa)):
+                            s["artist"], s["title"] = pa, base_title(pt) or pt
                     s["year"] = r["year"] or s.get("year")
                     if not s["year"] and s.get("uploadYear") and s["uploadYear"] >= time.localtime().tm_year - 1:
                         s["year"] = s["uploadYear"]  # a new release: the upload year is the release year
-                    s["clsVer"] = CLASSIFY_VERSION
+                    s["clsVer"] = CLASSIFY_VERSION if r["matched"] else RECHECK_VERSION
                     s["genre"] = r["genre"] or s.get("genre") or ""
                     s["rawGenre"] = r["rawGenre"]
                     s["classified"] = True

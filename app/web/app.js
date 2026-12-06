@@ -219,23 +219,51 @@ const isUnclassified = (s) => !s.year || !s.genre;
 // artists: "A feat. B", "A x B", "A vs B" count for each of them; the first one is the main artist.
 // "&", "," and "/" stay: they are part of band names (AC/DC, Simon & Garfunkel, Earth, Wind & Fire)
 const artistNames = (s) => (s.artist || "").split(/\s+(?:feat\.?|ft\.?|featuring|x|vs\.?|עם)\s+|\s*;\s*/i).map((x) => x.trim()).filter(Boolean);
-const artistKey = (n) => n.toLowerCase().replace(/\s+/g, " ").trim();
+// one key for every way of writing the same name: "‘Queen", "QUEEN", "queen." and "The Beatles" / "Beatles"
+const artistKey = (n) => foldText(n).replace(/^the /, "") || String(n).toLowerCase().trim();
 function artistIndex() {
   if (S.artCache && S.artCache.songs === S.songs) return S.artCache.list;
   const m = new Map();
   S.songs.forEach((s) => artistNames(s).forEach((n, i) => {
     const k = artistKey(n);
-    if (!m.has(k)) m.set(k, { key: k, name: n, songs: [], main: 0 });
+    if (!m.has(k)) m.set(k, { key: k, name: n, songs: [], main: 0, spell: new Map() });
     const a = m.get(k);
-    a.songs.push(s);
+    if (!a.songs.includes(s)) a.songs.push(s);
     if (i === 0) a.main++;
+    a.spell.set(n, (a.spell.get(n) || 0) + 1);
   }));
+  // a spelling mistake ("Qween", "Metalica", "AC DC") joins the artist it sounds like, when that one is
+  // written almost the same way; the bigger artist keeps its page
+  const byKey = new Map(), kept = [];
+  [...m.values()].sort((a, b) => b.songs.length - a.songs.length).forEach((a) => {
+    const flat = a.key.replace(/ /g, ""), snd = soundOf(flat);
+    const into = flat.length >= 4 && snd.length >= 2 && kept.find((k) => {
+      const kf = k.key.replace(/ /g, "");
+      if (kf === flat) return true;
+      const max = Math.min(flat.length, kf.length) >= 8 ? 2 : 1;
+      return soundOf(kf) === snd && editDist(flat, kf, max) <= max;
+    });
+    if (into) {
+      a.songs.forEach((x) => { if (!into.songs.includes(x)) into.songs.push(x); });
+      into.main += a.main;
+      a.spell.forEach((n, sp) => into.spell.set(sp, (into.spell.get(sp) || 0) + n));
+      byKey.set(a.key, into);
+    } else {
+      kept.push(a);
+      byKey.set(a.key, a);
+    }
+  });
+  // shown with its most used spelling (and never with stray quote marks)
+  kept.forEach((a) => {
+    const clean = (n) => n.replace(/^[\s‘’“”"`«»„]+|[\s‘’“”"`«»„]+$/g, "");
+    a.name = clean([...a.spell].sort((x, y) => y[1] - x[1] || (clean(y[0]) === y[0]) - (clean(x[0]) === x[0]))[0][0]);
+  });
   // a name that only ever shows up as a guest still gets its page, listed after the main artists
-  const list = [...m.values()].sort((a, b) => b.songs.length - a.songs.length || a.name.localeCompare(b.name, "he"));
-  S.artCache = { songs: S.songs, list, byKey: m };
+  const list = kept.sort((a, b) => b.songs.length - a.songs.length || a.name.localeCompare(b.name, "he"));
+  S.artCache = { songs: S.songs, list, byKey };
   return list;
 }
-const artistByKey = (k) => (artistIndex(), S.artCache.byKey.get(k));
+const artistByKey = (k) => (artistIndex(), S.artCache.byKey.get(k) || S.artCache.byKey.get(artistKey(k)));
 
 // ---- forgiving search: spelling mistakes (madona → Madonna, beatls → Beatles) and Hebrew ↔ English names
 // (אייל גולן → Eyal Golan, מדונה → Madonna). Exact matches come first, the "close enough" ones after them.
