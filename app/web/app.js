@@ -221,10 +221,46 @@ const isUnclassified = (s) => !s.year || !s.genre;
 const artistNames = (s) => (s.artist || "").split(/\s+(?:feat\.?|ft\.?|featuring|x|vs\.?|עם)\s+|\s*;\s*/i).map((x) => x.trim()).filter(Boolean);
 // one key for every way of writing the same name: "‘Queen", "QUEEN", "queen." and "The Beatles" / "Beatles"
 const artistKey = (n) => foldText(n).replace(/^the /, "") || String(n).toLowerCase().trim();
+// the same artist written in Hebrew and in English: "הפרויקט של רביבו" = "Revivo Project", "אושר כהן" = "Osher Cohen".
+// Every word must sound the same (in any order); words like "the", "של", "להקת" don't count
+const NAME_FILLER = new Set("the of and band group של להקת להקה ו".split(" "));
+function nameWords(key) {
+  return key.split(" ").filter((w) => w && !NAME_FILLER.has(w)).map((w) => {
+    const heb = isHeb(w), snd = [soundOf(w)];
+    if (heb && w.length >= 3 && /^[הו]/.test(w)) snd.push(soundOf(w.slice(1)));  // הפרויקט = פרויקט
+    return { w, heb, snd };
+  });
+}
+function wordsSame(a, b) {
+  if (a.heb === b.heb) return a.w === b.w || (Math.min(a.w.length, b.w.length) >= 5 && editDist(a.w, b.w, 1) <= 1);
+  return a.snd.some((x) => b.snd.some((y) => x && y && (x === y || (Math.min(x.length, y.length) >= 4 && editDist(x, y, 1) <= 1))));
+}
+function sameAcrossScripts(ka, kb) {
+  if (isHeb(ka) === isHeb(kb)) return false;
+  const A = nameWords(ka), B = nameWords(kb);
+  if (!A.length || A.length !== B.length) return false;
+  const lat = (A[0].heb ? B : A).map((x) => x.snd[0]).join("");
+  if (lat.length < (A.length === 1 ? 3 : 2)) return false;  // "Muse" ≠ "משה": a one-word name needs enough sounds
+  const used = new Set();
+  return A.every((a) => {
+    const i = B.findIndex((b, j) => !used.has(j) && wordsSame(a, b));
+    if (i < 0) return false;
+    used.add(i);
+    return true;
+  });
+}
 function artistIndex() {
-  if (S.artCache && S.artCache.songs === S.songs) return S.artCache.list;
+  const merges = (S.lists && S.lists.artistMerge) || [];
+  if (S.artCache && S.artCache.songs === S.songs && S.artCache.merges === merges) return S.artCache.list;
   const m = new Map();
-  S.songs.forEach((s) => artistNames(s).forEach((n, i) => {
+  // "The Revivo Project & Tzipi Shavit", "הפרויקט של רביבו ואיציק קלה", "X, Y": split only when one of the parts
+  // is an artist that also has songs on its own, so "Simon & Garfunkel" and "Earth, Wind & Fire" stay one artist
+  const solo = new Set(S.songs.flatMap((s) => artistNames(s).map(artistKey)));
+  const namesOf = (s) => artistNames(s).flatMap((n) => {
+    const parts = n.split(/\s*[,&]\s*|\s+ו(?=[א-ת]{2})/).map((x) => x.trim()).filter(Boolean);
+    return parts.length > 1 && parts.some((x) => solo.has(artistKey(x))) ? parts : [n];
+  });
+  S.songs.forEach((s) => namesOf(s).forEach((n, i) => {
     const k = artistKey(n);
     if (!m.has(k)) m.set(k, { key: k, name: n, songs: [], main: 0, spell: new Map() });
     const a = m.get(k);
@@ -241,8 +277,8 @@ function artistIndex() {
       const kf = k.key.replace(/ /g, "");
       if (kf === flat) return true;
       const max = Math.min(flat.length, kf.length) >= 8 ? 2 : 1;
-      return soundOf(kf) === snd && editDist(flat, kf, max) <= max;
-    });
+      return (soundOf(kf) === snd && editDist(flat, kf, max) <= max) || sameAcrossScripts(a.key, k.key);
+    }) || kept.find((k) => sameAcrossScripts(a.key, k.key));
     if (into) {
       a.songs.forEach((x) => { if (!into.songs.includes(x)) into.songs.push(x); });
       into.main += a.main;
@@ -253,14 +289,26 @@ function artistIndex() {
       byKey.set(a.key, a);
     }
   });
-  // shown with its most used spelling (and never with stray quote marks)
+  // artists the user joined by hand ("אחד עם אמן אחר"); [name, into name]
+  merges.forEach(([from, to]) => {
+    const a = byKey.get(artistKey(from)), b = byKey.get(artistKey(to));
+    if (!a || !b || a === b) return;
+    a.songs.forEach((x) => { if (!b.songs.includes(x)) b.songs.push(x); });
+    b.main += a.main;
+    a.spell.forEach((n, sp) => b.spell.set(sp, (b.spell.get(sp) || 0) + n));
+    b.manual = (b.manual || []).concat(from, a.manual || []);
+    byKey.forEach((v, k) => { if (v === a) byKey.set(k, b); });
+    kept.splice(kept.indexOf(a), 1);
+  });
+  // shown with its most used spelling, in Hebrew when there is one (and never with stray quote marks)
   kept.forEach((a) => {
     const clean = (n) => n.replace(/^[\s‘’“”"`«»„]+|[\s‘’“”"`«»„]+$/g, "");
-    a.name = clean([...a.spell].sort((x, y) => y[1] - x[1] || (clean(y[0]) === y[0]) - (clean(x[0]) === x[0]))[0][0]);
+    const all = [...a.spell], heb = all.filter(([n]) => isHeb(n));
+    a.name = clean((heb.length ? heb : all).sort((x, y) => y[1] - x[1] || (clean(y[0]) === y[0]) - (clean(x[0]) === x[0]))[0][0]);
   });
   // a name that only ever shows up as a guest still gets its page, listed after the main artists
   const list = kept.sort((a, b) => b.songs.length - a.songs.length || a.name.localeCompare(b.name, "he"));
-  S.artCache = { songs: S.songs, list, byKey };
+  S.artCache = { songs: S.songs, list, byKey, merges };
   return list;
 }
 const artistByKey = (k) => (artistIndex(), S.artCache.byKey.get(k) || S.artCache.byKey.get(artistKey(k)));
@@ -643,7 +691,10 @@ function renderLib() {
     return;
   }
   const cur = currentSong();
-  const back = f.startsWith("artist:") ? `<button class="btn sm art-back" id="artBack">→ כל האמנים</button>` : "";
+  const art = f.startsWith("artist:") ? artistByKey(f.slice(7)) : null;
+  const back = !f.startsWith("artist:") ? "" : `<div class="art-bar"><button class="btn sm" id="artBack">→ כל האמנים</button>
+    ${art ? `<button class="btn sm" id="artMerge">${ic("plus", 14)}אחד עם אמן אחר…</button>` : ""}
+    ${art && art.manual ? art.manual.map((n) => `<span class="art-joined" dir="auto">אוחד: ${esc(n)}<button class="ib" data-unmerge="${esc(n)}" title="בטל את האיחוד">${ic("x", 12)}</button></span>`).join("") : ""}</div>`;
   if (S.view === "grid") {
     body.innerHTML = back + `<div class="grid">${list.map((s, i) => `
       <div class="card-song ${cur && cur.id === s.id ? "playing" : ""}" data-idx="${i}">
@@ -684,6 +735,9 @@ $("libBody").addEventListener("click", (e) => {
   const card = e.target.closest("[data-artist]");
   if (card) { S.filter = "artist:" + card.dataset.artist; S.search = ""; if ($("libSearch")) $("libSearch").value = ""; markSide(); renderLib(); scrollLibTop(); return; }
   if (e.target.closest("#artBack")) { S.filter = "artists"; markSide(); renderLib(); scrollLibTop(); return; }
+  if (e.target.closest("#artMerge")) { e.stopPropagation(); return openArtistMerge(artistByKey(S.filter.slice(7))); }
+  const un = e.target.closest("[data-unmerge]");
+  if (un) { e.stopPropagation(); return artistMerge(un.dataset.unmerge, "", false).then(() => toast("האיחוד בוטל")); }
 }, true);
 $("libBody").addEventListener("click", (e) => {
   const row = e.target.closest("[data-idx]");
@@ -712,6 +766,36 @@ $("libBody").addEventListener("contextmenu", (e) => {
 function scrollLibTop() {
   $("libBody").scrollTop = 0;
   document.querySelector(".lib-main").scrollTop = 0;
+}
+
+async function artistMerge(from, to, on) {
+  await api("/api/lists/artist-merge", { from, to, on });
+  await loadLists();
+}
+function openArtistMerge(a) {
+  if (!a) return;
+  openDialog(`<div class="d-head"><h2>לאחד את ${esc(a.name)} עם…</h2><button class="ib" id="amX">${ic("x")}</button></div>
+    <p class="muted" style="margin:0 0 10px;font-size:13px">בחר את האמן שזה אותו אחד (למשל אותו שם בעברית ובאנגלית). השירים יופיעו אצלו, ואפשר לבטל את זה בכל רגע.</p>
+    <input type="text" id="amQ" placeholder="חפש אמן…"><div class="am-list" id="amList"></div>`);
+  $("amX").onclick = closeDialog;
+  const draw = () => {
+    const list = searchFilter(artistIndex().filter((x) => x !== a), $("amQ").value, (x) => x.name);
+    $("amList").innerHTML = list.slice(0, 80).map((x) => `<button class="am-row" data-k="${esc(x.key)}"><span dir="auto">${esc(x.name)}</span><span class="muted">${x.songs.length === 1 ? "שיר אחד" : x.songs.length + " שירים"}</span></button>`).join("")
+      || `<p class="muted">לא נמצאו אמנים</p>`;
+  };
+  $("amQ").oninput = draw;
+  $("amList").onclick = async (e) => {
+    const r = e.target.closest("[data-k]");
+    if (!r) return;
+    const into = artistByKey(r.dataset.k);
+    closeDialog();
+    await artistMerge(a.name, into.name, true);
+    S.filter = "artist:" + artistKey(into.name);
+    markSide(); renderLib();
+    toast(a.name + " אוחד עם " + into.name, "ok");
+  };
+  draw();
+  $("amQ").focus();
 }
 
 function songMenu(s, x, y) {
@@ -1037,7 +1121,7 @@ function filterTitle(f) {
 }
 async function loadLists() {
   const d = await api("/api/lists");
-  S.lists = { favorites: d.favorites, playlists: d.playlists, plays: d.plays, months: d.months || {}, listen: d.listen || {},
+  S.lists = { favorites: d.favorites, playlists: d.playlists, plays: d.plays, months: d.months || {}, listen: d.listen || {}, artistMerge: d.artistMerge || [],
     fav: new Set(d.favorites), version: d.version };
   if (S.filter.startsWith("pl:") && !playlistById(S.filter.slice(3))) S.filter = "all";
   renderLibSide();

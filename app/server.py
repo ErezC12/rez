@@ -1172,6 +1172,7 @@ class Lists:
         d.setdefault("favorites", [])
         d.setdefault("playlists", [])
         d.setdefault("plays", {})
+        d.setdefault("artistMerge", [])
         return d
 
     def change(self, fn):
@@ -1218,6 +1219,19 @@ class Lists:
                 pl["songs"] = [x for x in pl["songs"] if x not in set(b.get("ids", []))]
             elif action == "order":
                 pl["songs"] = [x for x in b.get("ids", []) if x in pl["songs"]]
+            return True
+        return self.change(f)
+
+    def artist_merge(self, frm, to, on):
+        """An artist the user joined by hand to another one (the same name in Hebrew and English, a nickname)."""
+        frm, to = str(frm or "").strip()[:120], str(to or "").strip()[:120]
+        if not frm:
+            return False
+
+        def f(d):
+            d["artistMerge"] = [p for p in d["artistMerge"] if p[0] != frm]
+            if on and to and to != frm:
+                d["artistMerge"].append([frm, to])
             return True
         return self.change(f)
 
@@ -1359,6 +1373,10 @@ def backup_restore(name):
         for ym, secs in (src.get("listen") or {}).items():
             dl = d.setdefault("listen", {})
             dl[ym] = max(dl.get(ym, 0), int(secs or 0))
+        mine = {p[0] for p in d["artistMerge"]}
+        for p in src.get("artistMerge") or []:
+            if isinstance(p, list) and len(p) == 2 and p[0] not in mine:
+                d["artistMerge"].append([str(p[0])[:120], str(p[1])[:120]])
     lists.change(f)
     return dict(ok=True, prefs=data.get("prefs") or {}, **counts)
 
@@ -2331,6 +2349,8 @@ class Handler(BaseHTTPRequestHandler):
             lists.favorite(b.get("id"), bool(b.get("on")))
         elif path == "/api/lists/create":
             r["id"] = lists.create(b.get("name"), b.get("ids"))
+        elif path == "/api/lists/artist-merge":
+            r["ok"] = lists.artist_merge(b.get("from"), b.get("to"), bool(b.get("on")))
         elif path == "/api/lists/update":
             r["ok"] = lists.update(b.get("pid"), b.get("action"), b)
         elif path == "/api/played":
