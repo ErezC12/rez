@@ -1485,6 +1485,17 @@ class Downloader:
                 it["error"] = ""
                 self.wake.set()
 
+    def retry_failed(self):
+        with self.lock:
+            n = 0
+            for it in self.items:
+                if it["status"] == "failed":
+                    it.update({"status": "pending" if it.get("videoId") else "resolving", "error": "", "force": False})
+                    n += 1
+        if n:
+            self.start()
+        return n
+
     def clear(self, what):
         with self.lock:
             if what == "done":
@@ -1501,7 +1512,7 @@ class Downloader:
                     it["status"] = "pending"
             self.running = True
             self.stop_flag = False
-            self.session = {"done": 0, "skipped": 0, "failed": 0, "compat": False, "started": now_ms()}
+            self.session = {"done": 0, "skipped": 0, "failed": 0, "started": now_ms()}
         wake_lock(True)
         self.wake.set()
 
@@ -1655,7 +1666,7 @@ class Downloader:
     def _download(self, it):
         os.makedirs(os.path.join(settings["outDir"], ".niggun", "covers"), exist_ok=True)
         set_hidden(os.path.join(settings["outDir"], ".niggun"))
-        opts = {"compat": self.session.get("compat", False), "cookies": False, "switched": False}
+        opts = {"compat": False, "cookies": False, "switched": False}
         prev = ""
         while True:
             job = os.path.join(LOCAL, "jobs", "%d_%d" % (it["id"], now_ms()))
@@ -1716,7 +1727,6 @@ class Downloader:
                 up = p[5] if len(p) > 5 else ""
                 it.update({"status": "done", "progress": 100, "stage": "", "file": path, "exists": False,
                            "lowQuality": bool(opts["compat"]), "force": False})
-                self.session["compat"] = bool(opts["compat"])
                 self.session["done"] += 1
                 try:
                     dur = float(p[4]) if len(p) > 4 and re.match(r"^[\d.]+$", p[4]) else None
@@ -2240,6 +2250,8 @@ class Handler(BaseHTTPRequestHandler):
             downloader.stop()
         elif path == "/api/queue/item":
             downloader.item_action(int(b.get("id", 0)), b.get("action", ""))
+        elif path == "/api/queue/retry-failed":
+            r["n"] = downloader.retry_failed()
         elif path == "/api/queue/clear":
             downloader.clear(b.get("what", "done"))
         elif path == "/api/pick-folder":

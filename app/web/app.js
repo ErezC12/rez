@@ -2030,6 +2030,7 @@ $("folderBox").onclick = async () => {
 };
 $("btnOpenFolder").onclick = () => api("/api/open", {});
 $("btnStart").onclick = () => api(S.st.running ? "/api/queue/stop" : "/api/queue/start", {}).then(poll0);
+$("btnRetryFailed").onclick = () => api("/api/queue/retry-failed", {}).then((r) => { if (r.n) toast(r.n === 1 ? "מנסה שוב שיר אחד" : "מנסה שוב " + r.n + " שירים"); poll0(); });
 $("btnClearDone").onclick = () => api("/api/queue/clear", { what: "done" }).then(poll0);
 $("btnClearAll").onclick = () => api("/api/queue/clear", { what: "all" }).then(poll0);
 $("btnLog").onclick = () => setLog(!S.logOpen);
@@ -2132,6 +2133,7 @@ function renderDownloads() {
   }
   $("btnClearAll").disabled = st.running || !total;
   $("btnClearDone").disabled = !(done + skipped);
+  $("btnRetryFailed").style.display = failed ? "" : "none";
   // finished run → one summary toast
   if (S.wasRunning && !st.running && st.session && st.session.ended) {
     const s = st.session;
