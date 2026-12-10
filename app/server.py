@@ -59,6 +59,9 @@ PY_CLEAN_RE = re.compile(CLEAN_TITLE_RE[4:], re.I)
 
 ARGS = None
 SETTINGS_PATH = os.path.join(APP_DIR, "settings.json")
+# a PC that installed Rez with Rez-Setup updates itself from GitHub, like the phones
+# (the PC Rez is developed on has publish.py next to the server, and is never overwritten)
+SELF_UPDATE = IS_WIN and not os.path.isfile(os.path.join(APP_DIR, "app", "publish.py"))
 settings = {}
 settings_lock = threading.Lock()
 last_seen = time.time()
@@ -186,7 +189,7 @@ def kill_tree(proc):
 def find_node():
     if not IS_WIN:
         return shutil.which("node") or ""
-    for d in os.environ.get("PATH", "").split(";") + [os.path.join(os.environ.get("ProgramFiles", ""), "nodejs")]:
+    for d in [BIN_DIR] + os.environ.get("PATH", "").split(";") + [os.path.join(os.environ.get("ProgramFiles", ""), "nodejs")]:
         p = os.path.join(d.strip(), "node.exe")
         if d.strip() and os.path.isfile(p):
             return p
@@ -2034,8 +2037,8 @@ def open_in_explorer(path, select=False):
 def _load_token():
     """On Android the home-screen icon opens the app without the token, so it
     must survive restarts; on Windows every launch gets a fresh one."""
-    if IS_WIN:
-        return secrets.token_urlsafe(24)
+    if IS_WIN:  # (after an update the new server keeps the open window's key)
+        return os.environ.pop("REZ_KEEP_TOKEN", "") or secrets.token_urlsafe(24)
     path = os.path.join(LOCAL, "token.txt")
     try:
         with open(path, encoding="utf-8") as f:
@@ -2382,7 +2385,8 @@ class Handler(BaseHTTPRequestHandler):
 def state_payload():
     upd = {"on": bool(update_state["server"]), "code": settings.get("phoneCode", ""), "ips": lan_ips() if update_state["server"] else [],
            "error": update_state["error"],
-           "devices": [dict(d, id=k) for k, d in settings.get("devices", {}).items()]} if IS_WIN else \
+           "devices": [dict(d, id=k) for k, d in settings.get("devices", {}).items()],
+           "selfUpdate": SELF_UPDATE, "available": update_state.get("available", "")} if IS_WIN else \
           {"pcAddr": settings.get("pcAddr", ""), "hasCode": bool(settings.get("pcCode")), "apkReady": os.path.isfile(os.path.join(LOCAL, "niggun.apk")),
            "sync": {k: v for k, v in sync_state.items() if k != "stop"}, "trash": trash_info(),
            "available": update_state.get("available", ""),
@@ -2765,7 +2769,7 @@ def github_latest():
 
 def update_check(addr_hint=""):
     """Look for a newer Rez on the home PC (Wi-Fi) and on GitHub; take the newest."""
-    pc = pc_check(addr_hint)
+    pc = {"ok": False} if IS_WIN else pc_check(addr_hint)
     gh = github_latest()
     cur = APP_INFO["app"]
     if gh and (not pc.get("ok") or vtuple(gh["version"]) > vtuple(pc["latest"])):
@@ -3130,11 +3134,15 @@ def phone_update_watch():
 
 
 def restart_self():
-    """Replace this process with the freshly installed version (phone)."""
+    """Replace this process with the freshly installed version."""
     try:
         downloader.stop()
     except Exception:
         pass
+    if IS_WIN:  # a new server takes over the same address; the open window just reloads
+        subprocess.Popen([sys.executable, os.path.join(APP_DIR, "app", "server.py")] + sys.argv[1:] + ["--restart"],
+                         cwd=APP_DIR, creationflags=NOWIN, env=dict(os.environ, REZ_KEEP_TOKEN=TOKEN))
+        os._exit(0)
     os.execv(sys.executable, [sys.executable, os.path.join(APP_DIR, "app", "server.py"), "--no-open"])
 
 
@@ -3212,7 +3220,13 @@ def main():
     ap.add_argument("--settings", default="")
     ap.add_argument("--no-open", action="store_true", help="don't open the browser (the Android app shows the UI)")
     ap.add_argument("--app-key", default="", help="register the Android app's own key (sent by the app through Termux)")
+    ap.add_argument("--restart", action="store_true", help="Windows: taking over after an update")
     ARGS = ap.parse_args()
+    if ARGS.restart:  # wait until the old server has let go of its address
+        for _ in range(40):
+            if not port_alive(ARGS.port or 8769):
+                break
+            time.sleep(0.5)
     if ARGS.settings:
         SETTINGS_PATH = ARGS.settings
     os.makedirs(LOCAL, exist_ok=True)
@@ -3226,7 +3240,7 @@ def main():
         if not ARGS.no_open:
             phone_open("http://localhost:%d/?t=%s" % (ARGS.port, TOKEN))
         return
-    if IS_WIN and not ARGS.dev:
+    if IS_WIN and not ARGS.dev and not ARGS.restart:
         inst = read_json(inst_path, {})
         if inst.get("port") and port_alive(inst["port"]):
             open_window("http://127.0.0.1:%d/?t=%s" % (inst["port"], inst["token"]))
@@ -3238,8 +3252,9 @@ def main():
     shutil.rmtree(os.path.join(LOCAL, "jobs"), ignore_errors=True)
     threading.Thread(target=engine_version, daemon=True).start()
     threading.Thread(target=engine_auto_loop, daemon=True).start()
-    if not IS_WIN:
+    if not IS_WIN or SELF_UPDATE:
         threading.Thread(target=phone_update_watch, daemon=True).start()
+    if not IS_WIN:
         threading.Thread(target=send_loop, daemon=True).start()
     library.open(settings["outDir"])
     library.queue_classify()
@@ -3281,7 +3296,8 @@ def main():
         return
 
     write_json(inst_path, {"port": PORT, "token": TOKEN, "pid": os.getpid()})
-    open_window(url)
+    if not ARGS.restart:
+        open_window(url)
     # Stay alive while the app window exists (minimised or hidden windows
     # count as open). When it has been gone for ~10 s, stop and exit.
     started, seen, misses = time.time(), False, 0

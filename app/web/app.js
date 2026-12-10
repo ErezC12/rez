@@ -564,7 +564,7 @@ function renderAppUpdate(st) {
   const u = st.updates || {};
   // let the Android app check for updates in the background and notify
   try { if (window.NiggunApp && NiggunApp.setUpdateInfo) NiggunApp.setUpdateInfo(u.pcAddr || "", (st.app || {}).app || ""); } catch {}
-  const newVersion = st.platform === "android" && u.available;
+  const newVersion = (st.platform === "android" || u.selfUpdate) && u.available;
   const newApk = !newVersion && window.NiggunApp && u.apkReady && st.app && st.app.apk > apkVersion();
   const key = newVersion ? "v" + u.available : newApk ? "a" + st.app.apk : "";
   box.style.display = key ? "block" : "none";
@@ -2480,7 +2480,11 @@ const apkVersion = () => (window.NiggunApp && NiggunApp.version ? NiggunApp.vers
 function updatesSection(st) {
   const u = st.updates || {}, v = (st.app || {}).app || "";
   if (st.platform !== "android") {
-    return `<div class="d-sec">עדכונים לטלפון</div>
+    const self = u.selfUpdate ? `<div class="d-sec">עדכונים</div>
+      <div class="muted" style="font-size:12.5px;margin-bottom:8px">גרסה ${esc(v)} · עדכונים מגיעים מהאינטרנט – תקבל הודעה כשיש גרסה חדשה.</div>
+      <div style="display:flex;gap:8px"><button class="btn" id="updCheck"><span data-i="retry"></span>בדוק עדכונים</button></div>
+      <div id="updResult" class="muted" style="font-size:13px;margin-top:10px;line-height:1.6"></div>` : "";
+    return self + `<div class="d-sec">עדכונים לטלפון</div>
       <label class="sw"><input type="checkbox" data-k="phoneUpdates" ${st.settings.phoneUpdates ? "checked" : ""}><span class="tr"></span>
         <span><b>אפשר לטלפון לקבל עדכונים מהמחשב</b><small>כשהטלפון בבית, באותה רשת ויי-פיי, הוא יכול למשוך מכאן את הגרסה האחרונה של Rez (גרסה ${esc(v)}).</small></span></label>
       ${u.on ? `<div class="card" style="margin:6px 0 0;padding:12px 14px;background:#f6f3ff;border-color:#e2dbff">
@@ -2517,12 +2521,12 @@ function updatesSection(st) {
 const mb = (b) => (b >= 1073741824 ? (b / 1073741824).toFixed(1) + "GB" : Math.round((b || 0) / 1048576) + "MB");
 const trashText = (t) => (t && t.count ? `${t.count} שירים שנמחקו (${mb(t.size)}) – אפשר לשחזר אותם עד שמרוקנים` : "הפח ריק");
 function bindUpdates(st) {
-  if (st.platform !== "android" || !$("updCheck")) return;
-  $("pcBrowseBtn").onclick = async () => {
+  if (!$("updCheck")) return;
+  if ($("pcBrowseBtn")) $("pcBrowseBtn").onclick = async () => {
     if ($("updCode") && $("updCode").value.trim()) await api("/api/update/check", { code: $("updCode").value.trim() });
     openPcLibrary();
   };
-  $("syncBtn").onclick = async () => {
+  if ($("syncBtn")) $("syncBtn").onclick = async () => {
     if ($("updCode") && $("updCode").value.trim()) await api("/api/update/check", { code: $("updCode").value.trim() });
     await api("/api/sync/start", {});
     closeDialog();
@@ -2530,7 +2534,7 @@ function bindUpdates(st) {
     toast("מתחיל להעתיק שירים מהמחשב…");
   };
   if ($("devName")) $("devName").onchange = (e) => api("/api/settings", { deviceName: e.target.value.trim().slice(0, 40) });
-  $("trashBtn").onclick = async () => {
+  if ($("trashBtn")) $("trashBtn").onclick = async () => {
     const t = st.updates.trash;
     if (!(await confirmBox("ריקון הפח", `${t.count} שירים (${mb(t.size)}) יימחקו לצמיתות מהטלפון. אי אפשר לשחזר אותם אחרי זה.`, "מחק לצמיתות", true))) return;
     await api("/api/trash/empty", {});

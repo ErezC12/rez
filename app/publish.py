@@ -27,7 +27,7 @@ REPO = "ErezC12/rez"
 GH = shutil.which("gh") or r"C:\Program Files\GitHub CLI\gh.exe"
 
 # what the public repository holds (paths relative to ROOT)
-PUBLIC = ["Rez.cmd", "app/server.py", "app/version.json", "app/pick_folder.ps1",
+PUBLIC = ["Rez.cmd", "app/server.py", "app/version.json", "app/pick_folder.ps1", "app/rez-setup.cmd",
           "app/build_phone_installer.py", "app/publish.py",
           "app/android/AndroidManifest.xml", "app/android/build_apk.py"]
 PUBLIC_DIRS = ["app/web", "app/android/src", "app/android/res"]
@@ -50,7 +50,14 @@ README = """# Rez 🌲
 עדכונים מגיעים לבד – Rez מודיע כשיש גרסה חדשה.
 
 ## Windows
-צריך Python 3, ובתיקייה `bin` את `yt-dlp.exe` ו-`ffmpeg.exe`. מפעילים עם `Rez.cmd`.
+מורידים את **Rez-Setup.cmd** ולוחצים עליו פעמיים – הוא מתקין הכל לבד (Python, yt-dlp, ffmpeg) ויוצר קיצור דרך על שולחן העבודה:
+https://github.com/{repo}/releases/latest/download/Rez-Setup.cmd
+
+או: מקש Windows+R, מדביקים ולוחצים Enter:
+```
+powershell -ExecutionPolicy Bypass -c "irm https://github.com/{repo}/releases/latest/download/rez-setup.ps1 | iex"
+```
+השירים נשמרים בתיקייה Music ← Rez, ו-Rez מתעדכן לבד.
 
 ---
 Rez is a personal music app: search for a song, download it and keep it on your
@@ -112,11 +119,16 @@ def build_assets():
         sys.exit("APK missing – run: python -I app\\android\\build_apk.py")
     web = os.path.join(HERE, "web")
     with tarfile.open(os.path.join(ASSETS, "rez-bundle.tar.gz"), "w:gz") as tar:
-        for rel in ["app/server.py", "app/version.json"] + \
-                   ["app/web/" + f for f in sorted(os.listdir(web)) if not f.endswith(".ico")]:
+        for rel in ["app/server.py", "app/version.json", "app/pick_folder.ps1"] + \
+                   ["app/web/" + f for f in sorted(os.listdir(web))]:
             tar.add(os.path.join(ROOT, *rel.split("/")), arcname=rel)
         tar.add(apk, arcname="niggun.apk")
     shutil.copy2(apk, os.path.join(ASSETS, "Rez.apk"))
+    # the Windows installer: one file that is both a .cmd (double-click) and a PowerShell script (irm | iex)
+    setup = open(os.path.join(HERE, "rez-setup.cmd"), encoding="utf-8").read().replace("\r\n", "\n").replace("\n", "\r\n")
+    for name in ("Rez-Setup.cmd", "rez-setup.ps1"):
+        with open(os.path.join(ASSETS, name), "w", encoding="ascii", newline="") as f:
+            f.write(setup)
     sys.path.insert(0, HERE)
     import build_phone_installer
     with open(os.path.join(ASSETS, "rez-install.sh"), "w", encoding="utf-8", newline="\n") as f:
@@ -203,7 +215,8 @@ def release():
     run("git", "push", "-u", "origin", "main")
     notes = "Rez %s (Android app %d)" % (v["app"], v["apk"])
     run(GH, "release", "create", tag, "--repo", REPO, "--title", "Rez " + v["app"], "--notes", notes,
-        os.path.join(ASSETS, "rez-bundle.tar.gz"), os.path.join(ASSETS, "Rez.apk"), os.path.join(ASSETS, "rez-install.sh"))
+        os.path.join(ASSETS, "rez-bundle.tar.gz"), os.path.join(ASSETS, "Rez.apk"), os.path.join(ASSETS, "rez-install.sh"),
+        os.path.join(ASSETS, "Rez-Setup.cmd"), os.path.join(ASSETS, "rez-setup.ps1"))
     say("released", tag, "→ https://github.com/%s/releases/tag/%s" % (REPO, tag))
 
 
